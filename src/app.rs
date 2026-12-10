@@ -8,6 +8,7 @@ use egui::{Color32, Rounding, FontId, RichText, Stroke};
 
 use crate::domains::{self, Report};
 use crate::session::Session;
+use crate::updater;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -54,11 +55,16 @@ pub struct App {
     /// Watchdog: engine con song khong, va da cuu may lan.
     engine_restarts: u32,
     last_restart_at: Option<Instant>,
+    /// Tự cập nhật qua GitHub Releases.
+    upd_rx: Option<Receiver<Result<Option<updater::Release>, String>>>,
+    dl_rx: Option<Receiver<Result<(String, std::path::PathBuf), String>>>,
+    update_ready: Option<(String, std::path::PathBuf)>,
+    last_upd_check: Instant,
 }
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
-        Self {
+        let mut app = Self {
             session: None,
             busy: false,
             msg: if crate::elevate::is_admin() {
@@ -78,7 +84,13 @@ impl App {
             pending_steam_at: None,
             engine_restarts: 0,
             last_restart_at: None,
-        }
+            upd_rx: None,
+            dl_rx: None,
+            update_ready: None,
+            last_upd_check: Instant::now(),
+        };
+        app.check_updates();
+        app
     }
 
     /// 10 giay sau khi mo app, mo https://tpcomhn.com/ mot lan.
@@ -229,6 +241,52 @@ impl App {
         });
     }
 
+    /// Tự cập nhật: kiểm tra GitHub Releases (mặc định BẬT).
+    /// Tắt bằng biến môi trường TRUONGPHAT_NO_AUTOUPDATE=1.
+    fn check_updates(&mut self) {
+        if std::env::var("TRUONGPHAT_NO_AUTOUPDATE").ok().as_deref() == Some("1") {
+            return;
+        }
+        if self.upd_rx.is_some() || self.dl_rx.is_some() || self.update_ready.is_some() {
+            return;
+        }
+        self.last_upd_check = Instant::now();
+        let (tx, rx) = channel();
+        self.upd_rx = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(updater::check(Duration::from_secs(12)));
+        });
+    }
+
+    fn start_download(&mut self, rel: updater::Release) {
+        let (tx, rx) = channel();
+        self.dl_rx = Some(rx);
+        std::thread::spawn(move || {
+            let tag = rel.tag.clone();
+            let res = updater::download(&rel, Duration::from_secs(180));
+            let _ = tx.send(res.map(|p| (tag, p)));
+        });
+    }
+
+    /// Chỉ áp dụng khi engine đang TẮT (để không cắt phiên đang dùng).
+    fn maybe_apply_update(&mut self) {
+        if self.session.is_some() || self.busy {
+            return;
+        }
+        let Some((tag, path)) = self.update_ready.clone() else {
+            return;
+        };
+        crate::elevate::log(&format!(
+            "updater: ap dung {tag} -> {}",
+            path.display()
+        ));
+        self.say(format!("Đang cập nhật lên {tag}…"), MsgKind::Ok);
+        if let Err(e) = updater::install_and_restart(&path) {
+            self.update_ready = None;
+            self.say(format!("Cập nhật lỗi: {e}"), MsgKind::Err);
+        }
+    }
+
     /// WATCHDOG: engine sonicdpi la tien trinh con — no co the panic va chet
     /// (da tung gap that: tls.rs doc qua bien khi ClientHello dai hon MSS).
     /// Khi do TLS bi chan lai nhung GUI van hien "Dang bat" -> nguoi dung chi
@@ -301,7 +359,45 @@ impl App {
         }
     }
 
-    fn pump_jobs(&mut self) {        // khoi dong engine
+    fn pump_jobs(&mut self) {
+        // --- tự cập nhật ---
+        if let Some(rx) = &self.upd_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.upd_rx = None;
+                match res {
+                    Ok(Some(rel)) => {
+                        crate::elevate::log(&format!("updater: co ban {}", rel.tag));
+                        self.say(
+                            format!("Có bản {} — đang tải…", rel.tag),
+                            MsgKind::Warn,
+                        );
+                        self.start_download(rel);
+                    }
+                    Ok(None) => {}
+                    Err(e) => crate::elevate::log(&format!("updater: check loi: {e}")),
+                }
+            }
+        }
+        if let Some(rx) = &self.dl_rx {
+            if let Ok(res) = rx.try_recv() {
+                self.dl_rx = None;
+                match res {
+                    Ok((tag, path)) => {
+                        crate::elevate::log(&format!(
+                            "updater: da tai {tag} -> {}",
+                            path.display()
+                        ));
+                        self.update_ready = Some((tag.clone(), path));
+                        self.say(
+                            format!("Đã tải bản {tag} — sẽ cập nhật khi TẮT."),
+                            MsgKind::Ok,
+                        );
+                    }
+                    Err(e) => self.say(format!("Tải bản mới lỗi: {e}"), MsgKind::Warn),
+                }
+            }
+        }
+        // khoi dong engine
         if let Some(rx) = &self.start_rx {
             if let Ok(res) = rx.try_recv() {
                 self.start_rx = None;
@@ -453,11 +549,15 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.watch_engine();
         self.pump_jobs();
+        self.maybe_apply_update();
+        if self.last_upd_check.elapsed() > Duration::from_secs(6 * 3600) {
+            self.check_updates();
+        }
         self.maybe_open_promo();
         self.maybe_start_steam();
 
-        if self.is_on() || self.busy {
-            ctx.request_repaint_after(Duration::from_millis(80));
+        if self.is_on() || self.busy || self.dl_rx.is_some() || self.upd_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(120));
         }
 
         egui::CentralPanel::default()
@@ -511,6 +611,12 @@ impl eframe::App for App {
                         self.msg.clone()
                     };
                     ui.label(RichText::new(msg).size(11.0).color(mc));
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                            .size(9.0)
+                            .color(FG_DIM),
+                    );
                 });
             });
 

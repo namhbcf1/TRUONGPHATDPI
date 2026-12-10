@@ -16,6 +16,7 @@ mod packet;
 mod session;
 mod steam;
 mod supervisor;
+mod updater;
 mod windivert;
 
 use std::time::Duration;
@@ -42,6 +43,9 @@ fn main() {
 }
 
 fn run() -> Result<(), String> {
+    // Dọn EXE cũ còn sót lại sau lần tự cập nhật trước.
+    updater::cleanup_leftovers();
+
     // Kiem tra tham so dong lenh
     let args: Vec<String> = std::env::args().skip(1).collect();
     for a in &args {
@@ -87,8 +91,26 @@ fn run() -> Result<(), String> {
                 .unwrap_or_else(|| "tpcomhn.com".to_string());
             std::process::exit(dns_test(&dom));
         }
-        if a == "--extract" {
-            // Giai nen tai nguyen roi in duong dan — de kiem chung ma khong
+        if a == "--check-update" {
+            std::process::exit(check_update());
+        }
+        if a == "--apply-update" {
+            let p = args
+                .iter()
+                .position(|x| x == "--apply-update")
+                .and_then(|i| args.get(i + 1))
+                .cloned()
+                .unwrap_or_default();
+            if p.is_empty() {
+                eprintln!("dùng: --apply-update <đường-dẫn-exe-mới>");
+                std::process::exit(2);
+            }
+            return match updater::install_and_restart(std::path::Path::new(&p)) {
+                Ok(()) => Ok(()),
+                Err(e) => Err(format!("apply-update: {e}")),
+            };
+        }
+        if a == "--extract" {            // Giai nen tai nguyen roi in duong dan — de kiem chung ma khong
             // can quyen admin (Session::start can admin truoc khi giai nen).
             match supervisor::Supervisor::new() {
                 Ok(sup) => {
@@ -276,6 +298,34 @@ fn selftest() -> i32 {
         0
     } else {
         1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// --check-update : hoi GitHub xem co ban moi khong (khong can admin).
+// ---------------------------------------------------------------------------
+
+fn check_update() -> i32 {
+    println!("TRUONGPHATDPI {} — kiểm tra cập nhật", env!("CARGO_PKG_VERSION"));
+    println!("repo: {}", updater::REPO);
+    match updater::check(Duration::from_secs(12)) {
+        Ok(Some(r)) => {
+            println!("CÓ BẢN MỚI : {}", r.tag);
+            println!("tải về    : {} ({:.1} MB)", r.asset_url, r.asset_size as f64 / 1_048_576.0);
+            if !r.notes.is_empty() {
+                println!("--- ghi chú ---");
+                println!("{}", r.notes);
+            }
+            0
+        }
+        Ok(None) => {
+            println!("Đang là bản mới nhất ({}).", env!("CARGO_PKG_VERSION"));
+            0
+        }
+        Err(e) => {
+            println!("LỖI: {e}");
+            1
+        }
     }
 }
 
