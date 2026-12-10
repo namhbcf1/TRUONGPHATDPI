@@ -29,11 +29,11 @@ Nếu API lỗi (mất mạng, hết quota), trang vẫn hiện nút tải và v
 https://namhbcf1.github.io/TRUONGPHATDPI/
 ```
 
-Bật/tắt trong *Settings → Pages* (source: branch `main`, thư mục `/site`).
+Bật/tắt trong *Settings → Pages* (source: branch `main`, thư mục `/docs`).
 
 ### 2. Dán vào website riêng (tpcomhn.com)
 
-- **Hosting tĩnh / Cloudflare Pages:** copy nguyên `site/` lên, trỏ `/download`
+- **Hosting tĩnh / Cloudflare Pages:** copy nguyên `docs/` lên, trỏ `/download`
   tới `download.html`.
 - **WordPress:** tạo trang mới → chế độ *HTML* → dán toàn bộ nội dung trong
   `<body>` của `index.html` (kèm `<style>` và `<script>`).
