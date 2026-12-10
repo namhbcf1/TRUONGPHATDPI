@@ -311,6 +311,24 @@ engine mới sống, Store vẫn 200.
 
 ---
 
+### Tự bật khi mở app / chạy cùng Windows
+
+```powershell
+TRUONGPHATDPI.exe --install-startup     # bật chạy cùng Windows (không UAC)
+TRUONGPHATDPI.exe --startup-status      # xem đang bật bằng cách nào
+TRUONGPHATDPI.exe --uninstall-startup   # gỡ
+```
+
+- Ưu tiên **Scheduled Task** `ONLOGON` + `RunLevel=HighestAvailable`: máy khởi
+  động là app chạy sẵn quyền admin, **không hiện UAC**, engine tự bật.
+- Nếu môi trường chặn `schtasks`, tự lùi về `HKCU\...\Run` (không cần admin,
+  nhưng sẽ hiện UAC một lần lúc tự bật engine).
+- Chế độ do Windows khởi động (`--autostart`) **không** mở trang promo và
+  **không** mở Chrome — chỉ bật engine + mở Steam nếu chưa chạy.
+- **Tự bật engine khi mở app** là mặc định; tắt bằng `TRUONGPHAT_AUTOON=0`.
+- **Chỉ một bản chạy** (named mutex): mở lần hai sẽ báo "đang chạy sẵn" thay vì
+  sinh engine thứ hai cùng mở WinDivert.
+
 ### Tự cập nhật (100% tự động)
 
 App tự kiểm tra bản mới trên GitHub Releases:

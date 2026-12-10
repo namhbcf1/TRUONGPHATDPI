@@ -4,6 +4,19 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.3] — 2026-12-10
+
+### Thêm
+- **Tự bật engine khi mở app** (không cần bấm BẬT). Tắt: `TRUONGPHAT_AUTOON=0`.
+- **Chạy cùng Windows**: `--install-startup` tạo Scheduled Task ONLOGON với
+  `RunLevel=HighestAvailable` (không hiện UAC mỗi lần đăng nhập); nếu môi
+  trường chặn task thì tự lùi về `HKCU\...\Run`.
+  Gỡ: `--uninstall-startup`. Xem trạng thái: `--startup-status`.
+- `--autostart`: chế độ do Windows khởi động — bật engine ngay, **không** mở
+  trang promo, **không** mở Chrome.
+- **Single-instance** bằng named mutex: mở 2 lần không sinh 2 engine cùng mở
+  WinDivert (lỗi cũ: hai engine tách ClientHello chồng nhau làm hỏng TLS).
+
 ## [1.0.2] — 2026-12-10
 
 ### Thêm
