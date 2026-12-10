@@ -375,6 +375,16 @@ với tần suất này).
 File EXE 6,8 MB vừa giới hạn Cloudflare Pages (25 MiB). Nhưng nên dùng
 **GitHub Releases** (2 GB/file, có tag version) hoặc **Cloudflare R2**.
 
+### Trang tải tự cập nhật (GitHub Pages)
+
+- Trang: **https://namhbcf1.github.io/TRUONGPHATDPI/** (nguồn: `docs/index.html`)
+- Nút tải dùng URL cố định của GitHub:
+  `…/releases/latest/download/TRUONGPHATDPI.exe` — **luôn trả về bản mới nhất**,
+  không cần sửa web mỗi lần ra bản.
+- Phiên bản / dung lượng / ngày / ghi chú lấy từ `api.github.com` (CORS mở).
+- `docs/download.html` là trang "tải luôn" (meta-refresh) để gắn ở `/download`.
+- Hướng dẫn dán vào website riêng (WordPress/hosting tĩnh): `docs/SITE.md`.
+
 ### Cập nhật phiên bản (quy trình cố định)
 
 ```powershell
