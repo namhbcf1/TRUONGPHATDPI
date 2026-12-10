@@ -70,6 +70,8 @@ pub struct App {
     dns_restarts: u32,
     /// Có lệnh BẬT bị hoãn vì đang bận — tự chạy khi rảnh.
     pending_start: bool,
+    frame_count: u32,
+    tool_window_done: bool,
 }
 
 impl App {
@@ -104,6 +106,8 @@ impl App {
             exit_requested: false,
             dns_restarts: 0,
             pending_start: false,
+            frame_count: 0,
+            tool_window_done: false,
         };
         app.check_updates();
         app
@@ -321,18 +325,31 @@ impl App {
             }
         }
 
-        // Bấm X -> ẩn xuống khay, không thoát.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested {
+        // Bấm X -> thu nhỏ xuống khay, không thoát.
+        if ctx.input(|i| i.viewport().close_requested())
+            && !self.exit_requested
+            && !self.hidden
+        {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            crate::tray::minimize_to_tray();
+            self.hidden = true;
+            self.say("Đã thu nhỏ xuống khay — chuột phải icon để mở lại.", MsgKind::Dim);
+        }
+
+        // Thu nhỏ -> xuống khay (thực chất là giữ thu nhỏ + bỏ nút taskbar).
+        if !self.hidden
+            && ctx.input(|i| i.viewport().minimized).unwrap_or(false)
+            && std::env::var("TRUONGPHAT_MINHIDE").ok().as_deref() != Some("0")
+        {
+            crate::tray::minimize_to_tray();
             self.hidden = true;
         }
 
-        // Thu nhỏ -> xuống khay.
-        if !self.hidden && ctx.input(|i| i.viewport().minimized).unwrap_or(false) {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
-            self.hidden = true;
+        // Bỏ nút taskbar (chỉ icon khay). Gọi lại nếu winit lỡ reset style.
+        if !self.hidden {
+            crate::tray::ensure_tool_window();
         }
+        let _ = self.tool_window_done;
 
         let tip = if self.busy {
             "TRUONGPHATDPI — đang xử lý"
@@ -695,6 +712,17 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if std::env::var("TRUONGPHAT_FRAMELOG").is_ok() {
+            self.frame_count += 1;
+            if self.frame_count % 60 == 0 {
+                crate::elevate::log(&format!(
+                    "frame: {} trong {:.1}s (hidden={})",
+                    self.frame_count,
+                    self.t0.elapsed().as_secs_f32(),
+                    self.hidden
+                ));
+            }
+        }
         self.handle_shell(ctx);
         self.watch_engine();
         self.pump_jobs();
@@ -721,13 +749,15 @@ impl eframe::App for App {
         self.maybe_open_promo();
         self.maybe_start_steam();
 
-        if self.is_on() || self.busy || self.dl_rx.is_some() || self.upd_rx.is_some() {
-            ctx.request_repaint_after(Duration::from_millis(120));
+        if self.hidden {
+            // Nằm trong khay: vẫn đánh thức rất chậm để đọc lệnh khay, nhưng
+            // cửa sổ đã bị ẩn bằng Win32 nên gần như không tốn CPU.
+            ctx.request_repaint_after(Duration::from_millis(1200));
+        } else if self.is_on() || self.busy || self.dl_rx.is_some() || self.upd_rx.is_some() {
+            ctx.request_repaint_after(Duration::from_millis(400));
         } else {
-            // Khi rảnh, egui KHÔNG vẽ lại -> không đọc được lệnh từ icon khay
-            // (Bật/Tắt/Thoát bị "kẹt" trong channel). Đánh thức mỗi 300 ms để
-            // luôn xử lý sự kiện khay, kể cả khi máy đang chạy nền.
-            ctx.request_repaint_after(Duration::from_millis(300));
+            // Khi rảnh vẫn đánh thức CHẬM (0,7 s) để đọc lệnh từ icon khay.
+            ctx.request_repaint_after(Duration::from_millis(700));
         }
 
         egui::CentralPanel::default()

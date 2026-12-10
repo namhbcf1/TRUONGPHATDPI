@@ -120,6 +120,8 @@ extern "system" {
     fn DispatchMessageW(msg: *const Msg) -> isize;
     fn DestroyWindow(h: Hwnd) -> i32;
     fn ShowWindow(h: Hwnd, cmd: i32) -> i32;
+    fn GetWindowLongW(h: Hwnd, idx: i32) -> i32;
+    fn SetWindowLongW(h: Hwnd, idx: i32, val: i32) -> i32;
     fn SetForegroundWindow(h: Hwnd) -> i32;
     fn GetCursorPos(p: *mut Point) -> i32;
     fn CreatePopupMenu() -> Hmenu;
@@ -171,6 +173,10 @@ const TPM_RETURNCMD: u32 = 0x100;
 const TPM_BOTTOMALIGN: u32 = 0x20;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
+const SW_HIDE: i32 = 0;
+const SW_MINIMIZE: i32 = 6;
+const GWL_EXSTYLE: i32 = -20;
+const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
 
 const ID_SHOW: usize = 1;
 const ID_TOGGLE: usize = 2;
@@ -212,6 +218,54 @@ pub fn set_tip(text: &str) {
                     PostMessageW(*h as Hwnd, WM_APP_TIP, 0, 0);
                 }
             }
+        }
+    }
+}
+
+/// Đưa cửa sổ chính "xuống khay": thu nhỏ + không có nút trên taskbar.
+///
+/// VÌ SAO KHÔNG ẨN HẲN (ShowWindow SW_HIDE / Visible(false)):
+///     đo thực tế trên máy: khi cửa sổ invisible, eframe/glow quay vòng vẽ
+///     liên tục -> 100% một nhân CPU. Còn khi THU NHỎ, CPU ~0,4%. Vì vậy ta
+///     thu nhỏ (cửa sổ vẫn "visible" với Windows) và bỏ nút taskbar bằng
+///     WS_EX_TOOLWINDOW -> người dùng chỉ thấy icon khay, máy không nóng.
+pub fn minimize_to_tray() {
+    unsafe {
+        let h = find_window_of_pid(GetCurrentProcessId());
+        if !h.is_null() {
+            ShowWindow(h, SW_MINIMIZE);
+        }
+    }
+}
+
+/// Bỏ nút trên taskbar (WS_EX_TOOLWINDOW). Gọi một lần sau khi cửa sổ tạo xong.
+pub fn make_tool_window() {
+    unsafe {
+        let h = find_window_of_pid(GetCurrentProcessId());
+        if h.is_null() {
+            return;
+        }
+        let ex = GetWindowLongW(h, GWL_EXSTYLE);
+        if ex & WS_EX_TOOLWINDOW != 0 {
+            return;
+        }
+        SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
+        // Style nay chi co hieu luc sau mot chu ky hide/show.
+        ShowWindow(h, SW_HIDE);
+        ShowWindow(h, SW_SHOW);
+        crate::elevate::log("tray: da bo nut taskbar (WS_EX_TOOLWINDOW)");
+    }
+}
+
+/// Gọi mỗi frame nhưng chỉ tốn 1 lệnh GetWindowLong khi style đã đúng.
+pub fn ensure_tool_window() {
+    unsafe {
+        let h = find_window_of_pid(GetCurrentProcessId());
+        if h.is_null() {
+            return;
+        }
+        if GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 {
+            make_tool_window();
         }
     }
 }

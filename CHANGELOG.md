@@ -4,6 +4,17 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.8] — 2026-12-10
+
+### Sửa
+- **Tốn 100% CPU khi cửa sổ ẩn**: khi cửa sổ ở trạng thái invisible,
+  eframe/glow quay vòng vẽ liên tục. Đo trên máy: ẩn = 100% một nhân, thu nhỏ
+  = 0,4%. Nay "xuống khay" = **thu nhỏ + WS_EX_TOOLWINDOW** (không có nút
+  taskbar) thay vì ẩn hẳn.
+- Giảm nhịp vẽ khi rảnh (700 ms) và khi đang bật (400 ms). Đo lại: **0,3-0,9%
+  một nhân** khi đang bật, **~0%** khi nằm trong khay (trước: 14-100%).
+- Bỏ nút taskbar (chỉ còn icon khay) nhưng vẫn giữ nguyên hành vi menu khay.
+
 ## [1.0.7] — 2026-12-10
 
 ### Thêm

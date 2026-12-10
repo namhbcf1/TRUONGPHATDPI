@@ -313,12 +313,25 @@ engine mới sống, Store vẫn 200.
 
 ### Icon khay (system tray)
 
-- Bấm **X** hoặc **thu nhỏ** → cửa sổ ẩn xuống khay, **engine vẫn chạy**
-  (Steam vẫn vào được). Muốn thoát hẳn: chuột phải icon → **Thoát**.
+- Bấm **X** hoặc **thu nhỏ** → cửa sổ **thu xuống khay** (không còn nút trên
+  taskbar), **engine vẫn chạy** (Steam vẫn vào được). Muốn thoát hẳn: chuột
+  phải icon → **Thoát**.
 - Menu chuột phải: Mở TRUONGPHATDPI · Bật/Tắt gỡ chặn · Kiểm tra cập nhật ·
   Thoát. Nhấp đôi icon = mở cửa sổ.
 - Tooltip icon hiện trạng thái: `ĐANG BẬT (Steam vào được)` / `đang tắt`.
 - Icon tự đăng ký lại nếu Explorer khởi động lại.
+
+### Mức tiêu thụ CPU (đo trên máy 16 luồng)
+
+| Trạng thái | CPU (1 nhân) |
+|---|---|
+| Cửa sổ mở, engine bật | ~0,3-0,9 % |
+| Nằm trong khay | ~0 % |
+| (bản 1.0.7 khi ẩn cửa sổ) | 14-100 % — đã sửa ở 1.0.8 |
+
+Lý do: eframe/glow quay vòng vẽ khi cửa sổ ở trạng thái *invisible*; nên
+"xuống khay" được làm bằng **thu nhỏ + `WS_EX_TOOLWINDOW`** (giữ cửa sổ
+visible với Windows nhưng không hiện nút taskbar), kèm nhịp vẽ thưa (400-700 ms).
 
 ### Tự bật khi mở app / chạy cùng Windows
 

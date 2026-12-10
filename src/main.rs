@@ -210,6 +210,7 @@ fn run() -> Result<(), String> {
             .with_min_inner_size([420.0, 430.0])
             .with_resizable(false)
             .with_transparent(false)
+            .with_taskbar(false) // app nền: chỉ icon khay, không nút taskbar
             .with_title("TRUONGPHATDPI")
             .with_icon(app::window_icon()),
         centered: true,
