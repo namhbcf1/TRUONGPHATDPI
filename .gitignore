@@ -1,0 +1,25 @@
+# Build artifacts
+target/
+_dl/
+out/
+*.pdb
+*.exp
+*.lib
+*.o
+
+# Logs / screenshots tạm
+*.log
+selftest.log
+shot_*.png
+screen-full.png
+steam-window.png
+
+# Editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Không commit thư mục clone engine gốc — chỉ commit bản build + patch
+_ref/

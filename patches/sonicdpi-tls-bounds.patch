@@ -1,0 +1,30 @@
+Fix: chong panic khi ClientHello bi chia segment (ClientHello >= MSS 1440).
+Upstream: by-sonic/sonicdpi @ crates/sonicdpi-engine/src/tls.rs
+
+Trieu chung: engine panic index out of bounds len 1440 index 1440;
+tien trinh sonicdpi chet -> mat ket noi TLS giua phien.
+
+Ap dung: git apply patches/sonicdpi-tls-bounds.patch trong repo upstream,
+sau do cargo build --release -p sonicdpi va chep binary vao assets/.
+
+diff --git a/crates/sonicdpi-engine/src/tls.rs b/crates/sonicdpi-engine/src/tls.rs
+--- a/crates/sonicdpi-engine/src/tls.rs
++++ b/crates/sonicdpi-engine/src/tls.rs
+@@ -66,7 +66,16 @@ pub fn extract_sni(payload: &[u8]) -> Option<String> {
+             let list_end = p + ext_len;
+             p += 2;
+             // name_type(1) + name_len(2) + name(name_len)
+-            if p + 3 <= list_end {
++            //
++            // BUG DA GAP (ban goc): thieu kiem tra `p + 3 <= payload.len()`.
++            // Khi ClientHello bi chia qua nhieu TCP segment (vi du segment
++            // MSS 1440 byte), `payload` chi la segment dau -> chi so p cham
++            // dung payload.len() -> `payload[p]` PANIC "index out of bounds:
++            // the len is 1440 but the index is 1440", giet toan bo tien trinh
++            // engine -> Steam mat ket noi TLS giua chung.
++            //
++            // Quy tac cua repo: goi tin di dang phai Pass, KHONG duoc panic.
++            if p + 3 <= list_end && p + 3 <= payload.len() {
+                 let _name_type = payload[p];
+                 let name_len = u16::from_be_bytes([payload[p + 1], payload[p + 2]]) as usize;
+                 p += 3;

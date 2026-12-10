@@ -1,0 +1,70 @@
+# Steam profile cho SonicDPI — chiến lược tách ClientHello.
+#
+# VÌ SAO CẦN PROFILE RIÊNG:
+#     Bản gốc SonicDPI nhắm YouTube/Discord: nó chỉ tách TLS cho những tên
+#     miền khớp `sni_patterns`. Steam không nằm trong danh sách nên traffic
+#     Steam đi qua nguyên vẹn và bị DPI đọc SNI -> chặn.
+#
+#     Ở đây ta khai báo toàn bộ tên miền Steam. Chúng được gán nhãn
+#     "DiscordCloudflare" — nhãn này trong engine là TLS phía sau CDN
+#     (Cloudflare/Akamai), đúng bản chất hạ tầng Steam, và là nhãn mà các
+#     chiến lược TLS split có bật.
+#
+# KỸ THUẬT: split_pos = 1 (tách byte đầu của ClientHello ra gói riêng).
+#     DPI đọc ClientHello không gộp lại được nên không thấy SNI. Đây đúng là
+#     cách bản Python đã dùng và đã kiểm chứng trên tuyến này (HTTP 200).
+#
+# LƯU Ý: profile này KHÔNG xử lý DNS. ISP đầu độc cổng 53 trả 127.0.0.1;
+#     phần đó do app xử lý riêng bằng DNS-over-HTTPS (bộ lọc udp/53 độc lập,
+#     không xung đột với SonicDPI vì khác filter).
+
+name = "steam"
+
+[targets]
+sni_patterns = [
+    # --- lõi ---
+    ["steampowered.com", "DiscordCloudflare"],
+    ["steamcommunity.com", "DiscordCloudflare"],
+    ["steamstatic.com", "DiscordCloudflare"],
+    ["steamcontent.com", "DiscordCloudflare"],
+    ["steamserver.net", "DiscordCloudflare"],
+    ["steamgames.com", "DiscordCloudflare"],
+    ["steam-chat.com", "DiscordCloudflare"],
+    ["steamusercontent.com", "DiscordCloudflare"],
+    ["steamvideo.com", "DiscordCloudflare"],
+    ["valvesoftware.com", "DiscordCloudflare"],
+    ["steam.tv", "DiscordCloudflare"],
+    ["s.team", "DiscordCloudflare"],
+    # --- CDN Steam dùng ---
+    ["steamcdn-a.akamaihd.net", "DiscordCloudflare"],
+    ["steamstore-a.akamaihd.net", "DiscordCloudflare"],
+    ["steamcommunity-a.akamaihd.net", "DiscordCloudflare"],
+    ["akamaized.net", "DiscordCloudflare"],
+]
+
+# Không dùng IP prefix (Steam có quá nhiều dải, nhận diện bằng SNI là đủ).
+# Trường này BẮT BUỘC phải có mặt trong TOML, nếu thiếu engine báo
+# "missing field `ip_prefixes`" và không chạy.
+ip_prefixes = []
+
+# Không đụng tới UDP voice của Discord.
+discord_voice_udp_ports = []
+
+# --- Tách ClientHello cho toàn bộ tên miền Steam -----------------------
+# split_pos = 1: tách ngay sau byte đầu. seqovl = 0: không chồng lấn —
+# cách đơn giản nhất và đã kiểm chứng chạy được với Steam trên tuyến này.
+[[strategies.tls_multisplit]]
+split_pos = 1
+seqovl = 0
+targets = ["DiscordCloudflare"]
+
+# --- Dự phòng: thêm fake ClientHello với TTL thấp ----------------------
+# Một số DPI khớp SNI ngay lần thấy đầu tiên trước khi gộp gói. Fake có TTL
+# thấp sẽ chết trước khi tới server thật, nhưng đủ để DPI "khoá" bộ phân
+# loại vào một host được phép.
+# Nếu profile chính đã đủ thì phần này không gây hại (fake tự chết).
+# GHI CHU: da BO fake_multisplit.
+# Ban dau dat fake ClientHello (decoy www.google.com, TTL=4) de danh lua DPI.
+# Nhung voi Steam no lam HONG ket noi: fake gui truoc, server that nhan du goi
+# -> Steam Store tai khong duoc (trang den). Ban Python chi tach 1 byte va da
+# kiem chung HTTP 200, nen giu dung cach do.

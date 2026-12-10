@@ -1,0 +1,36 @@
+# Changelog
+
+Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
+[Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
+[SemVer](https://semver.org/lang/vi/).
+
+## [1.0.0] — 2026-12-10
+
+### Thêm
+- Bản Rust đầu tiên: một EXE 6,8 MB, không cần cài gì (thay bản Python 39,5 MB).
+- GUI egui (theme tối, font Segoe UI để hiện đủ dấu tiếng Việt), nút BẬT/TẮT.
+- DoH tự viết (`doh.rs`) + WinDivert filter `udp/53` chống đầu độc DNS.
+- Profile Steam cho SonicDPI (`assets/steam.toml`), tách ClientHello tại
+  `split_pos = 1` cho toàn bộ tên miền Steam.
+- Kiểm tra 37 tên miền Steam, 4 nhóm, chạy song song 4 luồng.
+- Chế độ dòng lệnh: `--selftest`, `--run`, `--probe`, `--dns-test`,
+  `--packet-test`, `--extract`, `--version`.
+
+### Sửa
+- **Cache DNS khoá theo tên** → truy vấn AAAA nhận bản trả lời A → Windows DNS
+  Client trả `WSANO_RECOVERY` (11003) cho mọi tên miền. Nay khoá cache gồm
+  `(tên, QTYPE, QCLASS)`.
+- **`--selftest` FAIL giả**: bản cũ chỉ bật SonicDPI, không bật DoH. Nay mở cả
+  `Session`, flush DNS, kiểm 37 tên miền rồi `GET /` HTTPS thật.
+- **Engine panic `tls.rs:70` khi ClientHello ≥ 1440 byte** (`index out of
+  bounds: the len is 1440 but the index is 1440`) → tiến trình sonicdpi chết
+  giữa phiên, Steam mất kết nối. Đã vá engine (`patches/`) + thêm watchdog tự
+  khởi động lại engine trong GUI.
+- Build lại trên máy mới bị mất icon/version info (build script dùng cache cũ).
+
+### Tối ưu
+- DoH thi chạy Cloudflare + Google song song (ai về trước thắng).
+- Prefetch A↔AAAA song song, phát trước khi chờ câu trả lời của chính mình.
+- Làm ấm cache 40 host Steam khi bật engine; TTL cache 120 s → 600 s.
+- Kết quả: DNS tên miền mới 397 ms → 196 ms (median); host Steam đã làm ấm
+  ~550 ms → ~5 ms; `--selftest` bước kiểm 37 tên miền 16,5 s → 2,3 s.

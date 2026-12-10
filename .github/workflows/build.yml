@@ -1,0 +1,63 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # MinGW-w64: linker cho target x86_64-pc-windows-gnu + windres cho icon/version
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          path-type: inherit
+          install: mingw-w64-x86_64-gcc
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-gnu
+
+      - name: Cau hinh linker
+        shell: pwsh
+        run: |
+          $gcc = (Get-Command gcc.exe).Source
+          $linker = $gcc -replace '\\', '/'
+          "target.x86_64-pc-windows-gnu.linker = '$linker'" | Out-File -Append $env:USERPROFILE\.cargo\config.toml
+          "target.x86_64-pc-windows-gnu.ar = '$(($linker -replace 'gcc\.exe$','ar.exe'))'" | Out-File -Append $env:USERPROFILE\.cargo\config.toml
+
+      - name: Build release
+        run: cargo build --release --target x86_64-pc-windows-gnu
+
+      - name: Kiem tra icon + version
+        shell: pwsh
+        run: |
+          $exe = "target/x86_64-pc-windows-gnu/release/truongphatdpi.exe"
+          $vi = (Get-Item $exe).VersionInfo
+          Write-Host "FileVersion=$($vi.FileVersion) Company=$($vi.CompanyName)"
+          if (-not $vi.CompanyName) { throw "thieu version info (windres khong chay)" }
+          Copy-Item $exe "TRUONGPHATDPI.exe"
+          "size=$([math]::Round((Get-Item 'TRUONGPHATDPI.exe').Length/1MB,2)) MB" | Tee-Object -Append size.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TRUONGPHATDPI-windows-x64
+          path: TRUONGPHATDPI.exe
+
+      # Tao GitHub Release khi push tag v*
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: TRUONGPHATDPI.exe
+          generate_release_notes: true

@@ -1,0 +1,337 @@
+# TRUONGPHATDPI — bản Rust
+
+Gỡ chặn DPI cho Steam. **6 MB**, một file EXE duy nhất, không cần cài gì.
+
+Thay thế bản Python (39.5 MB) — nhỏ hơn **85%**, khởi động tức thì, đủ nhẹ để
+đưa lên Cloudflare (giới hạn 25 MiB/file).
+
+---
+
+## Vì sao bản này ra đời
+
+Bản Python bị hai vấn đề:
+
+1. **Quá nặng để phát hành.** 39.5 MB vượt giới hạn 25 MiB/file của Cloudflare
+   Pages, upload thất bại. PyInstaller `--onefile` còn giải nén 200 MB ra
+   `%TEMP%` mỗi lần mở → khởi động 7.6 giây.
+
+2. **Muốn tăng version về sau** — bản Python phải tự quản số phiên bản, bản
+   Rust có sẵn `Cargo.toml`.
+
+Bản Rust giải quyết cả hai: 6 MB, khởi động < 300 ms, version bằng
+`Cargo.toml` + `assets/app.rc`.
+
+---
+
+## Kiến trúc
+
+```
+GUI (egui, có quyền admin)
+ │
+ ├── WinDivert filter: udp.DstPort == 53
+ │     → bắt truy vấn DNS, gửi lên DoH (1.1.1.1 / 8.8.8.8 / 9.9.9.9)
+ │     → trả kết quả về ứng dụng. Chống ISP đầu độc DNS.
+ │
+ └── Process con: sonicdpi.exe --profile steam.toml
+       WinDivert filter: tcp.DstPort == 443, udp.DstPort == 443
+       → tách ClientHello thành 2 gói (DPI không đọc được SNI)
+       → fake QUIC Initial (buộc trình duyệt dùng TCP)
+```
+
+Hai filter **không giao nhau** nên hai handle WinDivert chạy song song được.
+
+### Vì sao phải ghép hai thứ
+
+ISP chặn **hai lớp riêng biệt**:
+
+| Lớp | Biểu hiện | Xử lý bởi |
+|---|---|---|
+| DNS poisoning (cổng 53) | `nslookup store.steampowered.com` → `127.0.0.1` | **DoH** (tự viết) |
+| SNI blocking (cổng 443) | TCP bị RST khi thấy tên miền cấm | **SonicDPI** |
+
+Đo thật trên tuyến này: khi engine tắt, **16 tên miền Steam bị trả về
+`127.0.0.1`**. Chỉ tách TLS không đủ vì trình duyệt vẫn nối vào localhost:443
+→ `ERR_CONNECTION_REFUSED`.
+
+SonicDPI (dùng lại, MIT/Apache-2.0) chỉ làm TLS/QUIC, **không có DoH** — nên
+phần DNS t viết riêng.
+
+---
+
+## Nguồn gốc các thành phần
+
+| Thành phần | Nguồn | Giấy phép |
+|---|---|---|
+| Engine TLS/QUIC | [by-sonic/sonicdpi](https://github.com/by-sonic/sonicdpi) | MIT OR Apache-2.0 |
+| WinDivert 2.2.2 | [basil00/WinDivert](https://github.com/basil00/WinDivert) | LGPL-3 (đóng gói động) |
+| DNS-over-HTTPS | tự viết (`doh.rs`) | — |
+| GUI | egui / eframe | MIT OR Apache-2.0 |
+
+`sonicdpi.exe` được **nhúng vào binary** (2 MB) và giải nén ra
+`%LOCALAPPDATA%\TRUONGPHATTOOL\sonicdpi\` khi chạy. Người dùng chỉ nhận 1 file.
+
+---
+
+## Profile Steam
+
+SonicDPI gốc chỉ nhắm YouTube/Discord — nó chỉ tách TLS cho tên miền khớp
+`sni_patterns`. Steam không có trong danh sách nên traffic Steam đi nguyên
+vẹn và bị DPI đọc SNI.
+
+`assets/steam.toml` khai báo toàn bộ tên miền Steam, gán nhãn
+`DiscordCloudflare` (nhãn mà các strategy TLS split có bật):
+
+- **CORE**: `steampowered.com`, `steamcommunity.com`, `api/login/checkout/help`
+- **CDN**: `steamstatic.com`, `steamcontent.com`, `akamaihd.net`, `akamaized.net`
+- **Khác**: `steamgames.com`, `steam-chat.com`, `valvesoftware.com`, `steam.tv`, `s.team`
+
+Kỹ thuật: `split_pos = 1` — tách byte đầu ClientHello ra gói riêng, DPI không
+ghép lại được nên không thấy SNI.
+
+---
+
+## Build
+
+```powershell
+.\build.ps1              # build release
+.\build.ps1 -Selftest    # build + kiểm chứng (cần admin)
+.\build.ps1 -Clean       # build lại từ đầu
+```
+
+Lần đầu script tự cài Rust + MinGW (per-user, **không cần admin**):
+- Rust 1.100 qua rustup (`x86_64-pc-windows-gnu`)
+- MinGW-w64 GCC 16.2 (264 MB, chỉ để lấy linker)
+
+Hoặc thủ công:
+
+```powershell
+cargo build --release
+# -> target\release\truongphatdpi.exe
+```
+
+### Yêu cầu môi trường
+
+- Windows 10/11 x64
+- Khi **chạy**: cần quyền Administrator (WinDivert nạp driver hạt nhân)
+- Khi **build**: không cần admin
+
+---
+
+## Cách dùng
+
+1. Double-click `truongphatdpi.exe`
+2. UAC hiện → bấm **Yes**
+3. Bấm **BẬT** → engine chạy, app tự tắt Steam cũ và mở lại (Steam giữ DNS
+   trong RAM, không khởi động lại thì báo lỗi **-102** mãi)
+4. Nếu Steam vẫn không vào: bấm **Kiểm tra Steam** → hộp thoại chỉ ra chính
+   xác tên miền nào hỏng và vì sao
+
+### Nút "Kiểm tra Steam"
+
+Thử DNS + TLS tới 37 tên miền Steam, 4 nhóm (CORE / COMMUNITY / CDN /
+OPTIONAL), chạy song song 4 luồng.
+
+### Kiểm chứng headless (không cần bấm GUI)
+
+```powershell
+.\truongphatdpi.exe --selftest              # bật CẢ phiên (DoH + SonicDPI),
+                                            # kiểm 37 tên miền + GET HTTPS thật,
+                                            # in PASS/FAIL (mã thoát 0/1)
+.\truongphatdpi.exe --run --seconds 300     # bật engine headless, giữ 300 giây
+.\truongphatdpi.exe --run                   # giữ tới khi bị kill (Ctrl+C)
+.\truongphatdpi.exe --probe store.steampowered.com   # DNS + TLS + HTTP một tên
+.\truongphatdpi.exe --dns-test <tên-miền>   # chỉ DoH, không cần admin
+```
+
+`--selftest` dùng đúng hai tầng mà sản phẩm dùng, nên kết quả PASS nghĩa là
+chuỗi **DNS (DoH) → TCP → TLS (ClientHello đã tách) → HTTP 200** chạy thật.
+Log: `%LOCALAPPDATA%\TRUONGPHATTOOL\sonicdpi\selftest.log`.
+
+| Kết quả | Nghĩa | Xử lý |
+|---|---|---|
+| `Ok` | Vào được | — |
+| `DnsPoisoned` | Trả `127.0.0.1` | Bấm TẮT rồi BẬT lại (hoặc `--selftest`) |
+| `NoDns` | Không phân giải được | Kiểm tra mạng / engine chưa bật |
+| `TlsFail` | TCP/TLS bị chặn | Kiểm tra app đã BẬT |
+| `NoDnsApex` | Tên miền gốc không có A record | Không phải lỗi |
+
+Nếu phát hiện Chrome đang chạy, hộp thoại nhắc tắt hẳn Chrome — Chrome giữ
+DNS cũ trong RAM, `ipconfig /flushdns` **không** xoá được.
+
+---
+
+## Cấu trúc mã
+
+| File | Dòng | Vai trò |
+|---|---|---|
+| `main.rs` | 140 | Entry, `--selftest`, `--version` |
+| `app.rs` | ~440 | GUI egui (theme tối, nút BẬT, kiểm tra Steam) |
+| `session.rs` | 70 | Ghép DoH + SonicDPI |
+| `dns_proxy.rs` | 138 | WinDivert filter `udp/53` |
+| `doh.rs` | 129 | DNS-over-HTTPS qua rustls |
+| `windivert.rs` | 240 | Nạp `WinDivert64.dll` động qua libloading |
+| `packet.rs` | 272 | Đọc/sửa IPv4/IPv6 + TCP/UDP ở mức byte |
+| `driver.rs` | 156 | Chép driver ra thư mục cố định, sửa `ImagePath` |
+| `supervisor.rs` | 165 | Giải nén + giám sát tiến trình sonicdpi |
+| `steam.rs` | 134 | Phát hiện/tắt/mở lại Steam |
+| `elevate.rs` | 108 | Kiểm tra admin + `ShellExecute runas` |
+| `domains.rs` | 291 | 37 tên miền Steam + chẩn đoán |
+
+Tổng ~2.100 dòng Rust (bản Python là 7.387 dòng).
+
+---
+
+## Những lỗi đã gặp và cách xử lý
+
+Ghi lại để lần sau không vấp lại:
+
+**1. `windivert` crate cần import library lúc build**
+→ Không dùng crate; nạp `WinDivert64.dll` động bằng `libloading`, giống
+pydivert. Cho phép tự quản đường dẫn driver.
+
+**2. Driver trong `%TEMP%` → `WinError 2` lần sau**
+→ Chép `WinDivert64.dll`/`.sys` vào `%LOCALAPPDATA%\TRUONGPHATTOOL\windivert`
+và ghi đè `ImagePath` trong registry nếu service trỏ sai. **Không `sc delete`**
+— nó làm service "marked for deletion" tới khi reboot (đã thử, hỏng nặng hơn).
+
+**3. rustc tự nhúng manifest `asInvoker`**
+→ Thêm manifest riêng thì linker báo `multiple non-default manifests`. Bỏ
+nhúng, dùng `ShellExecuteW("runas")` lúc chạy.
+
+**4. `pyrnnoise` kéo theo audiolab/av → EXE 109 MB** (bản Python)
+→ Gọi thẳng `rnnoise.dll` qua ctypes.
+
+**5. Font tiếng Việt**: egui mặc định thiếu dấu → "Bật" thành "B?t".
+→ Nạp `C:\Windows\Fonts\segoeui.ttf` lúc khởi động (`load_vietnamese_font`).
+Tắt bằng `TRUONGPHAT_NO_VNFONT=1` nếu máy lạ gặp sự cố.
+
+**6. Font tiếng Việt dấu hiển thị sai**
+→ Nạp Segoe UI từ `C:/Windows/Fonts/` — dùng dấu `/` không dùng `\`.
+
+**7. Bật app lên là MẤT DNS toàn máy (`wsano_recovery` 11003, kể cả google.com)**
+→ Cache DNS trong `dns_proxy.rs` khoá theo **tên miền**. Windows hỏi `A` rồi
+hỏi `AAAA` cho cùng một tên; truy vấn `AAAA` nhận lại **bản trả lời A đã
+cache** → sai loại bản ghi → Windows DNS Client coi là gói trả lời hỏng và trả
+`WSANO_RECOVERY` cho **mọi** tên miền.
+→ Cạm bẫy chẩn đoán: `nslookup` vẫn chạy (nó tự gửi truy vấn, không đi qua
+cache của service) nên dễ kết luận nhầm là "DoH hỏng"; còn `curl`, `ping`,
+trình duyệt thì chết hết.
+→ Sửa: khoá cache = `(tên, QTYPE, QCLASS)` — thêm `packet::dns_qtype()`.
+
+**8. `--selftest` luôn FAIL dù app chạy đúng**
+→ Bản cũ chỉ chạy `sonicdpi` rồi kiểm tra DNS, nên `store.steampowered.com`
+vẫn trả `127.0.0.1` (DoH không được bật) → FAIL giả.
+→ Sửa: selftest mở **cả `Session`** (DoH udp/53 + SonicDPI tcp/443), flush DNS,
+kiểm 37 tên miền, rồi `GET /` HTTPS thật tới `store.steampowered.com` và
+`steamcommunity.com`.
+
+**9. Build lại trên máy mới làm mất icon + version info**
+→ `build.rs` chỉ chạy lại khi `assets/app.rc` đổi. Sau khi cài MinGW mới,
+build script vẫn dùng kết quả cũ (lúc đó chưa có `windres`) → EXE mất
+icon/version mà không báo lỗi. Biểu hiện: `build.ps1` in "thieu version info".
+→ Sửa: `(Get-Item assets\app.rc).LastWriteTime = Get-Date` rồi build lại, hoặc
+`cargo clean -p truongphatdpi`.
+
+---
+
+## Độ trễ DNS (tối ưu 2026-12-10)
+
+DoH tốn ~150-250 ms/truy vấn, và Windows hỏi **cả A lẫn AAAA** cho mỗi tên
+miền. Bản cũ trả lời tuần tự ⇒ tên miền mới tốn **~450-550 ms**, một trang
+Store gọi 6-10 host là cộng thêm 3-5 giây.
+
+Ba thay đổi trong `dns_proxy.rs` / `doh.rs` / `session.rs`:
+
+1. **Thi chạy 2 nhà cung cấp DoH** (Cloudflare + Google, ai về trước thắng)
+   thay vì thử lần lượt — cắt phần đuôi của phân phối độ trễ.
+2. **Prefetch A↔AAAA chạy song song, phát TRƯỚC khi chờ câu trả lời của
+   chính mình** — tổng thời gian = `max(A, AAAA)` thay vì `A + AAAA`.
+   (Thread prefetch chỉ gọi DoH, **không** dùng WinDivert, nên vẫn giữ đúng
+   ràng buộc "một luồng send" — xem mục lỗi #7.)
+3. **Làm ấm cache khi bật engine** (`warm_cache`): hoi trước ~32 host Steam
+   (Store/Community/API + CDN akamai/cloudflare/fastly) bằng 4 luồng.
+   Cache TTL nâng 120 s → 600 s, thêm `cache_hit` vào log chẩn đoán.
+
+Đo A/B (cùng máy, cùng tuyến, 5 tên miền lạ, mỗi tên 2 lượt):
+
+| | Trước | Sau |
+|---|---|---|
+| DNS tên miền mới (cold) | ~397 ms (median) / 550 ms (max) | **~196 ms (median)** / 373 ms (max) |
+| DNS host Steam đã làm ấm | ~550 ms | **~5 ms** |
+| `--selftest` mục [4] kiểm 37 tên miền | 16,5 s | **2,3 s** |
+
+Lưu ý: tổng thời gian mở trang Store (~0,55 s) phần lớn là TCP + TLS (đã tách
+ClientHello) + máy chủ Akamai, không phải DNS — DNS chỉ còn ~5 ms.
+
+---
+
+**10. Steam "cứ lỗi" giữa chừng: engine sonicdpi PANIC và chết**
+→ Triệu chứng: đang dùng bình thường, Steam mất kết nối (trang trắng, -102,
+ảnh không tải) nhưng app vẫn hiện "Đang bật".
+→ Nguyên nhân thật (bắt được trong `sonicdpi.log`):
+
+```
+thread 'main' panicked at crates\sonicdpi-engine\src\tls.rs:70:34:
+index out of bounds: the len is 1440 but the index is 1440
+```
+
+`extract_sni()` thiếu kiểm tra biên: khi ClientHello bị chia qua nhiều TCP
+segment (MSS = 1440), `payload` chỉ là segment đầu; parser nhảy tới
+`server_name` rồi đọc `payload[1440]` khi mảng đúng 1440 byte → panic, **cả
+tiến trình engine chết**. Một gói TLS dị dạng là đủ giết engine.
+→ Đã **tái hiện tất định**: gửi ClientHello dài đúng 1440 byte với extension
+`server_name` ở offset 1434, header dài giả 0xFFFF
+(`_dl/repro_panic.py`). Bản cũ: panic y hệt log trên. Bản mới: sống, Store vẫn
+HTTP 200.
+→ Sửa 2 lớp:
+1. Vá `_ref/sonicdpi-main/crates/sonicdpi-engine/src/tls.rs` — thêm
+   `p + 3 <= payload.len()`; build lại engine và nhúng lại vào EXE
+   (2.071.552 byte, trước 2.070.528).
+2. **Watchdog trong GUI**: mỗi frame kiểm tra `Session::is_alive()`; nếu engine
+   chết thì tự `restart_engine()` (tối đa 8 lần, cách nhau ≥ 8 s, reset sau
+   60 s ổn định) và báo trên giao diện. Đã test: `taskkill` engine → 2 giây sau
+   tự sống lại, log `watchdog: sonicdpi chet -> da khoi dong lai (lan 1)`.
+
+Fuzz thêm 216 ClientHello dị dạng (cắt, chèn, sửa byte, phóng to 1,3-9,4 KB):
+engine mới sống, Store vẫn 200.
+
+---
+
+## Giới hạn đã biết
+
+- **Đã test end-to-end với quyền admin (2026-12-10): PASS.** `--selftest` báo
+  6/6 tên miền lõi `Ok`, `store.steampowered.com` và `steamcommunity.com` trả
+  **HTTP 200**, và **Steam client mở được tab STORE**. Số đo chi tiết:
+  `docs/verify-2026-12-10.md`.
+- **Phần âm thanh chưa port.** `audio_engine.py` (1.267 dòng) có bù lệch
+  clock, chống underrun, trộn micro + RNNoise. Port sang Rust cần `cpal` và
+  test lại toàn bộ timing.
+- **Nhạc có giai điệu** không lọc sạch được bằng RNNoise (chỉ giảm ~15 dB) —
+  giới hạn vật lý, không phải lỗi.
+
+---
+
+## Phát hành
+
+File EXE 6,8 MB vừa giới hạn Cloudflare Pages (25 MiB). Nhưng nên dùng
+**GitHub Releases** (2 GB/file, có tag version) hoặc **Cloudflare R2**.
+
+### Cập nhật phiên bản (quy trình cố định)
+
+```powershell
+.\scripts\bump-version.ps1 1.0.1    # sua Cargo.toml + assets/app.rc
+cargo build --release               # build thu (build.rs tu chay lai)
+git commit -am "v1.0.1"
+git tag v1.0.1
+git push --tags                     # CI build + tao Release kem EXE
+```
+
+`push tag v*` → GitHub Actions (`.github/workflows/build.yml`) build trên
+`windows-latest` với MinGW, kiểm tra icon/version, upload artifact và tạo
+Release có file `TRUONGPHATDPI.exe`.
+
+### Giấy phép
+
+MIT — xem `LICENSE`. Thành phần bên thứ ba: `THIRD_PARTY.md`.
+Bản vá engine SonicDPI (chống panic ClientHello ≥ 1440 byte):
+`patches/sonicdpi-tls-bounds.patch`.
