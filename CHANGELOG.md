@@ -4,6 +4,21 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.2] — 2026-12-10
+
+### Thêm
+- **Tự cập nhật qua GitHub Releases**: kiểm tra lúc mở app + mỗi 6 giờ, tải
+  ngầm asset `.exe`, áp dụng khi engine TẮT (ghi `update.cmd`, đổi file, mở
+  lại). Tắt bằng `TRUONGPHAT_NO_AUTOUPDATE=1`.
+- CLI `--check-update`, `--apply-update <file>`.
+- `scripts/bump-version.ps1`: sửa `Cargo.toml` + `assets/app.rc` một lần.
+- GitHub Actions: build Windows (MinGW) + tạo Release khi push tag `v*`.
+
+## [1.0.1] — 2026-12-10
+
+### Sửa
+- Bản build đầu tiên phát hành trên GitHub (chưa có tự cập nhật).
+
 ## [1.0.0] — 2026-12-10
 
 ### Thêm

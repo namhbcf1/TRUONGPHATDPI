@@ -311,6 +311,25 @@ engine mới sống, Store vẫn 200.
 
 ---
 
+### Tự cập nhật (100% tự động)
+
+App tự kiểm tra bản mới trên GitHub Releases:
+
+- Lúc mở app và mỗi 6 giờ.
+- Có bản mới → tải ngầm (~6,9 MB) vào
+  `%LOCALAPPDATA%\TRUONGPHATTOOL\update\`.
+- **Chỉ áp dụng khi engine đang TẮT** (để không cắt phiên Steam đang dùng):
+  app ghi `update.cmd`, thoát, script đổi EXE cũ thành `.bak`, đưa EXE mới vào
+  đúng chỗ cũ rồi mở lại — người dùng không phải làm gì.
+- Tắt tự cập nhật: đặt biến môi trường `TRUONGPHAT_NO_AUTOUPDATE=1`.
+- Kiểm tra tay: `TRUONGPHATDPI.exe --check-update`.
+- Cập nhật ngay từ file có sẵn: `TRUONGPHATDPI.exe --apply-update <file.exe>`.
+
+Cơ chế so phiên bản: `tag_name` (`v1.0.2`) so với `CARGO_PKG_VERSION` của bản
+đang chạy, theo từng số (1.0.10 > 1.0.9). Không cần server riêng — dùng
+GitHub Releases + `api.github.com` (60 request/giờ cho IP chưa đăng nhập, thừa
+với tần suất này).
+
 ## Phát hành
 
 File EXE 6,8 MB vừa giới hạn Cloudflare Pages (25 MiB). Nhưng nên dùng
