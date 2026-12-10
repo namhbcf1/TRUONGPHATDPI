@@ -305,6 +305,11 @@ pub fn download(rel: &Release, timeout: Duration) -> Result<PathBuf, String> {
     if body.len() < 1_000_000 {
         return Err(format!("file tải về quá nhỏ ({} byte)", body.len()));
     }
+    // Kiểm tra header PE: tránh trường hợp tải phải trang lỗi HTML mà vẫn
+    // ghi đè EXE (app sẽ không mở lại được).
+    if body.len() < 64 || &body[0..2] != b"MZ" {
+        return Err("file tải về không phải EXE (thiếu header MZ)".into());
+    }
     std::fs::write(&dst, &body).map_err(|e| format!("ghi {}: {e}", dst.display()))?;
     Ok(dst)
 }

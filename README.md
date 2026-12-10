@@ -311,6 +311,15 @@ engine mới sống, Store vẫn 200.
 
 ---
 
+### Icon khay (system tray)
+
+- Bấm **X** hoặc **thu nhỏ** → cửa sổ ẩn xuống khay, **engine vẫn chạy**
+  (Steam vẫn vào được). Muốn thoát hẳn: chuột phải icon → **Thoát**.
+- Menu chuột phải: Mở TRUONGPHATDPI · Bật/Tắt gỡ chặn · Kiểm tra cập nhật ·
+  Thoát. Nhấp đôi icon = mở cửa sổ.
+- Tooltip icon hiện trạng thái: `ĐANG BẬT (Steam vào được)` / `đang tắt`.
+- Icon tự đăng ký lại nếu Explorer khởi động lại.
+
 ### Tự bật khi mở app / chạy cùng Windows
 
 ```powershell

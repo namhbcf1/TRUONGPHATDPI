@@ -4,6 +4,29 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.7] — 2026-12-10
+
+### Thêm
+- **Icon khay hệ thống (system tray)**, tự viết bằng Win32 (không thêm crate):
+  bấm **X** hoặc **thu nhỏ** → ẩn xuống khay, **engine vẫn chạy**; menu chuột
+  phải gồm Mở · Bật/Tắt gỡ chặn · Kiểm tra cập nhật · Thoát; nhấp đôi = mở;
+  tooltip hiện trạng thái; tự đăng ký lại khi Explorer restart
+  (`TaskbarCreated`).
+
+### Sửa (rà soát trường hợp biên)
+- Lệnh từ khay bị kẹt khi app rảnh (egui không vẽ lại) → đánh thức mỗi 300 ms.
+- Bấm BẬT lúc đang bận bị bỏ → `pending_start`, tự chạy khi rảnh.
+- Hai bản chạy cùng lúc → kiểm tra thêm cửa sổ `TRUONGPHATDPI`, không chỉ mutex.
+- Cập nhật khi engine đang chạy → tạm dừng engine rồi cập nhật.
+- DoH chết → dựng lại cả phiên (trước chỉ restart `sonicdpi`).
+- Tải bản mới hỏng → kiểm tra header `MZ` + kích thước tối thiểu.
+- EXE bị di chuyển → tự sửa đường dẫn trong Scheduled Task / Run key.
+
+## [1.0.6] — 2026-12-10
+
+### Sửa
+- Ghi log khi đã là bản mới nhất (phục vụ chẩn đoán cập nhật).
+
 ## [1.0.5] — 2026-12-10
 
 ### Sửa

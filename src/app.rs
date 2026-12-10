@@ -8,6 +8,7 @@ use egui::{Color32, Rounding, FontId, RichText, Stroke};
 
 use crate::domains::{self, Report};
 use crate::session::Session;
+use crate::tray::{Tray, TrayEvent};
 use crate::updater;
 
 #[cfg(windows)]
@@ -62,10 +63,17 @@ pub struct App {
     last_upd_check: Instant,
     /// Tự bật engine ngay khi mở app (mặc định BẬT; tắt bằng TRUONGPHAT_AUTOON=0).
     auto_on_pending: bool,
+    /// Icon khay + trạng thái ẩn cửa sổ.
+    tray: Tray,
+    hidden: bool,
+    exit_requested: bool,
+    dns_restarts: u32,
+    /// Có lệnh BẬT bị hoãn vì đang bận — tự chạy khi rảnh.
+    pending_start: bool,
 }
 
 impl App {
-    pub fn new(_cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(_cc: &eframe::CreationContext<'_>, tray: Tray) -> Self {
         let mut app = Self {
             session: None,
             busy: false,
@@ -91,6 +99,11 @@ impl App {
             update_ready: None,
             last_upd_check: Instant::now(),
             auto_on_pending: std::env::var("TRUONGPHAT_AUTOON").ok().as_deref() != Some("0"),
+            tray,
+            hidden: false,
+            exit_requested: false,
+            dns_restarts: 0,
+            pending_start: false,
         };
         app.check_updates();
         app
@@ -201,7 +214,14 @@ impl App {
     }
 
     fn start(&mut self) {
-        if self.busy || self.is_on() {
+        if self.is_on() {
+            return;
+        }
+        if self.busy {
+            // Đang bận mở phiên trước (ví dụ vừa bấm TẮT rồi BẬT liền, hoặc
+            // auto-on chưa xong): ghi nhớ để mở ngay khi rảnh, KHÔNG bỏ lệnh.
+            crate::elevate::log("start: dang ban -> hen mo lai khi xong");
+            self.pending_start = true;
             return;
         }
         if !crate::elevate::is_admin() {
@@ -254,6 +274,76 @@ impl App {
         });
     }
 
+    /// Xử lý icon khay + đóng/thu nhỏ cửa sổ.
+    ///
+    /// QUY ƯỚC: bấm X hoặc thu nhỏ KHÔNG thoát app — cửa sổ ẩn xuống khay,
+    /// engine vẫn chạy (Steam vẫn vào được). Thoát thật chỉ qua menu khay →
+    /// "Thoát".
+    fn handle_shell(&mut self, ctx: &egui::Context) {
+        use egui::ViewportCommand;
+
+        loop {
+            let ev = match self.tray.rx.try_recv() {
+                Ok(e) => e,
+                Err(_) => break,
+            };
+            match ev {
+                TrayEvent::Show => {
+                    self.hidden = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(ViewportCommand::Focus);
+                }
+                TrayEvent::Toggle => {
+                    self.hidden = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    if self.is_on() {
+                        self.stop();
+                    } else if !self.busy {
+                        crate::elevate::log("tray: bat gỡ chặn");
+                        self.start();
+                    }
+                }
+                TrayEvent::CheckUpdate => {
+                    self.hidden = false;
+                    ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                    self.say("Đang kiểm tra bản mới…", MsgKind::Dim);
+                    self.check_updates();
+                }
+                TrayEvent::Quit => {
+                    crate::elevate::log("tray: thoat theo yeu cau");
+                    self.exit_requested = true;
+                    if let Some(s) = self.session.take() {
+                        s.stop();
+                    }
+                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    return;
+                }
+            }
+        }
+
+        // Bấm X -> ẩn xuống khay, không thoát.
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.hidden = true;
+        }
+
+        // Thu nhỏ -> xuống khay.
+        if !self.hidden && ctx.input(|i| i.viewport().minimized).unwrap_or(false) {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+            self.hidden = true;
+        }
+
+        let tip = if self.busy {
+            "TRUONGPHATDPI — đang xử lý"
+        } else if self.is_on() {
+            "TRUONGPHATDPI — ĐANG BẬT (Steam vào được)"
+        } else {
+            "TRUONGPHATDPI — đang tắt"
+        };
+        crate::tray::set_tip(tip);
+    }
+
     /// Tự cập nhật: kiểm tra GitHub Releases (mặc định BẬT).
     /// Tắt bằng biến môi trường TRUONGPHAT_NO_AUTOUPDATE=1.
     fn check_updates(&mut self) {
@@ -281,18 +371,24 @@ impl App {
         });
     }
 
-    /// Chỉ áp dụng khi engine đang TẮT (để không cắt phiên đang dùng).
+    /// Áp dụng bản mới. Nếu engine đang chạy thì TẠM DỪNG (app sẽ tự bật lại
+    /// ở bản mới) — nếu không, bản mới sẽ không bao giờ được cài khi máy chạy
+    /// liên tục với engine bật.
     fn maybe_apply_update(&mut self) {
-        if self.session.is_some() || self.busy {
-            return;
-        }
         let Some((tag, path)) = self.update_ready.clone() else {
             return;
         };
-        crate::elevate::log(&format!(
-            "updater: ap dung {tag} -> {}",
-            path.display()
-        ));
+        if self.busy {
+            return;
+        }
+        if self.session.is_some() {
+            crate::elevate::log("updater: tam dung engine de cap nhat");
+            self.say("Tạm dừng engine để cập nhật…", MsgKind::Warn);
+            if let Some(s) = self.session.take() {
+                s.stop();
+            }
+        }
+        crate::elevate::log(&format!("updater: ap dung {tag} -> {}", path.display()));
         self.say(format!("Đang cập nhật lên {tag}…"), MsgKind::Ok);
         if let Err(e) = updater::install_and_restart(&path) {
             self.update_ready = None;
@@ -308,6 +404,32 @@ impl App {
         if self.session.is_none() {
             return;
         }
+
+        // Tầng DoH chết (thread recv lỗi) thì restart sonicdpi KHÔNG cứu được —
+        // phải dựng lại toàn bộ phiên (driver + DoH + engine).
+        let dns_dead = self
+            .session
+            .as_ref()
+            .map(|s| !s.dns.is_running())
+            .unwrap_or(false);
+        if dns_dead {
+            crate::elevate::log("watchdog: DoH da dung -> dung lai ca phien");
+            if let Some(s) = self.session.take() {
+                s.stop();
+            }
+            self.dns_restarts += 1;
+            if self.dns_restarts <= 3 {
+                self.say("DoH dừng — đang mở lại…", MsgKind::Warn);
+                self.start();
+            } else {
+                self.say(
+                    "DoH hỏng liên tục. Bấm TẮT rồi BẬT lại.",
+                    MsgKind::Err,
+                );
+            }
+            return;
+        }
+
         let alive = self
             .session
             .as_mut()
@@ -420,6 +542,14 @@ impl App {
             if let Ok(res) = rx.try_recv() {
                 self.start_rx = None;
                 self.busy = false;
+                // Có lệnh BẬT bị hoãn trong lúc bận -> chạy tiếp.
+                if self.pending_start {
+                    self.pending_start = false;
+                    if self.session.is_none() {
+                        crate::elevate::log("start: chay lenh BAT bi hoan");
+                        self.start();
+                    }
+                }
                 match res {
                     Ok(sess) => {
                         let fixed = sess.driver_fixed.len();
@@ -565,6 +695,7 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.handle_shell(ctx);
         self.watch_engine();
         self.pump_jobs();
         // Tự bật engine ngay khi mở app (không cần bấm BẬT).
@@ -592,6 +723,11 @@ impl eframe::App for App {
 
         if self.is_on() || self.busy || self.dl_rx.is_some() || self.upd_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
+        } else {
+            // Khi rảnh, egui KHÔNG vẽ lại -> không đọc được lệnh từ icon khay
+            // (Bật/Tắt/Thoát bị "kẹt" trong channel). Đánh thức mỗi 300 ms để
+            // luôn xử lý sự kiện khay, kể cả khi máy đang chạy nền.
+            ctx.request_repaint_after(Duration::from_millis(300));
         }
 
         egui::CentralPanel::default()

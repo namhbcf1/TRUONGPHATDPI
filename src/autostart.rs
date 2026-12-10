@@ -170,3 +170,55 @@ pub fn uninstall() -> Result<(), String> {
         Err(errs.join("; "))
     }
 }
+
+// ---------------------------------------------------------------------------
+// Tự sửa khi EXE bị di chuyển
+// ---------------------------------------------------------------------------
+
+fn task_command() -> Option<String> {
+    let out = schtasks(&["/Query", "/TN", TASK_NAME, "/XML"]).ok()?;
+    let xml = String::from_utf8_lossy(&out.stdout).to_string();
+    let start = xml.find("<Command>")? + "<Command>".len();
+    let end = xml[start..].find("</Command>")? + start;
+    Some(xml[start..end].trim().trim_matches('"').to_string())
+}
+
+fn run_key_command() -> Option<String> {
+    let hkcu = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER);
+    let key = hkcu.open_subkey(RUN_KEY).ok()?;
+    key.get_value::<String, _>(RUN_NAME).ok()
+}
+
+/// Nếu EXE đã bị chuyển chỗ, sửa lại đường dẫn trong Task/Run key.
+/// Chạy nền lúc khởi động (không chặn UI).
+pub fn repair_if_needed() {
+    let Ok(exe) = exe_path() else { return };
+    let want = exe.display().to_string();
+
+    if task_present() {
+        if let Some(cmd) = task_command() {
+            if !cmd.eq_ignore_ascii_case(&want) {
+                crate::elevate::log(&format!(
+                    "autostart: task tro sai ({cmd}) -> sua thanh {want}"
+                ));
+                if let Err(e) = install_task() {
+                    crate::elevate::log(&format!("autostart: sua task loi: {e}"));
+                }
+            }
+        }
+        return;
+    }
+
+    if run_key_present() {
+        if let Some(cmd) = run_key_command() {
+            if !cmd.contains(&want) {
+                crate::elevate::log(&format!(
+                    "autostart: Run key tro sai ({cmd}) -> sua thanh {want}"
+                ));
+                if let Err(e) = install_run_key() {
+                    crate::elevate::log(&format!("autostart: sua Run key loi: {e}"));
+                }
+            }
+        }
+    }
+}

@@ -17,6 +17,7 @@ mod packet;
 mod session;
 mod steam;
 mod supervisor;
+mod tray;
 mod updater;
 mod windivert;
 
@@ -191,7 +192,7 @@ fn run() -> Result<(), String> {
     // mo tay), thoat ban thu hai. Neu khong phai autostart thi bao cho nguoi
     // dung biet, tranh "bam ma khong thay gi".
     let autostart_mode = std::env::var("TRUONGPHAT_AUTOSTART").is_ok();
-    if single_instance_exists() {
+    if single_instance_exists() || existing_main_window() {
         elevate::log("single-instance: da co ban chay -> thoat");
         if !autostart_mode {
             elevate::message_box(
@@ -203,7 +204,8 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    let options = eframe::NativeOptions {        viewport: egui::ViewportBuilder::default()
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 430.0])
             .with_min_inner_size([420.0, 430.0])
             .with_resizable(false)
@@ -214,13 +216,17 @@ fn run() -> Result<(), String> {
         ..Default::default()
     };
 
+    // Tự sửa đường dẫn auto-start nếu EXE đã bị di chuyển (chạy nền).
+    std::thread::spawn(|| autostart::repair_if_needed());
+
     elevate::log("dang tao cua so egui...");
+    let tray = tray::start();
     eframe::run_native(
         "TRUONGPHATDPI",
         options,
-        Box::new(|cc| {
+        Box::new(move |cc| {
             app::setup(&cc.egui_ctx);
-            Ok(Box::new(app::App::new(cc)))
+            Ok(Box::new(app::App::new(cc, tray)))
         }),
     )
     .map_err(|e| format!("eframe: {e}"))?;
@@ -258,6 +264,24 @@ fn single_instance_exists() -> bool {
 
 #[cfg(not(windows))]
 fn single_instance_exists() -> bool {
+    false
+}
+
+/// Có cửa sổ "TRUONGPHATDPI" nào đang tồn tại không (kể cả đang ẩn xuống khay).
+/// Dùng kèm named mutex: mutex có thể trượt nếu tiến trình cũ chưa thoát hẳn,
+/// còn cửa sổ là bằng chứng trực tiếp.
+#[cfg(windows)]
+fn existing_main_window() -> bool {
+    #[link(name = "user32")]
+    extern "system" {
+        fn FindWindowW(class: *const u16, title: *const u16) -> *mut std::ffi::c_void;
+    }
+    let title: Vec<u16> = "TRUONGPHATDPI\0".encode_utf16().collect();
+    unsafe { !FindWindowW(std::ptr::null(), title.as_ptr()).is_null() }
+}
+
+#[cfg(not(windows))]
+fn existing_main_window() -> bool {
     false
 }
 
