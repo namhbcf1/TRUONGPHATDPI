@@ -386,7 +386,12 @@ impl App {
                         );
                         self.start_download(rel);
                     }
-                    Ok(None) => {}
+                    Ok(None) => {
+                        crate::elevate::log(&format!(
+                            "updater: da la ban moi nhat ({})",
+                            env!("CARGO_PKG_VERSION")
+                        ));
+                    }
                     Err(e) => crate::elevate::log(&format!("updater: check loi: {e}")),
                 }
             }
