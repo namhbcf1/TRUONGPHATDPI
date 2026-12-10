@@ -60,6 +60,8 @@ pub struct App {
     dl_rx: Option<Receiver<Result<(String, std::path::PathBuf), String>>>,
     update_ready: Option<(String, std::path::PathBuf)>,
     last_upd_check: Instant,
+    /// Tự bật engine ngay khi mở app (mặc định BẬT; tắt bằng TRUONGPHAT_AUTOON=0).
+    auto_on_pending: bool,
 }
 
 impl App {
@@ -88,6 +90,7 @@ impl App {
             dl_rx: None,
             update_ready: None,
             last_upd_check: Instant::now(),
+            auto_on_pending: std::env::var("TRUONGPHAT_AUTOON").ok().as_deref() != Some("0"),
         };
         app.check_updates();
         app
@@ -95,6 +98,12 @@ impl App {
 
     /// 10 giay sau khi mo app, mo https://tpcomhn.com/ mot lan.
     fn maybe_open_promo(&mut self) {
+        // Khi Windows tu khoi dong thi KHONG mo promo (khong ai muon trinh
+        // duyet tu mo luc dang nhap).
+        if std::env::var("TRUONGPHAT_AUTOSTART").is_ok() {
+            self.promo_done = true;
+            return;
+        }
         if self.promo_done {
             return;
         }
@@ -166,7 +175,11 @@ impl App {
         }
         self.pending_steam_at = None;
         self.restart_steam();
-        self.open_clean_chrome();
+        // Khi Windows tu khoi dong: mo Steam nhung KHONG mo Chrome (khong ai
+        // muon trinh duyet bat len luc dang nhap).
+        if std::env::var("TRUONGPHAT_AUTOSTART").is_err() {
+            self.open_clean_chrome();
+        }
     }
 
     fn say(&mut self, text: impl Into<String>, kind: MsgKind) {
@@ -549,6 +562,17 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.watch_engine();
         self.pump_jobs();
+        // Tự bật engine ngay khi mở app (không cần bấm BẬT).
+        // Chờ áp dụng cập nhật trước đã, để engine không chặn việc cập nhật.
+        if self.auto_on_pending
+            && self.update_ready.is_none()
+            && !self.busy
+            && self.session.is_none()
+        {
+            self.auto_on_pending = false;
+            self.say("Tự bật engine…", MsgKind::Warn);
+            self.start();
+        }
         self.maybe_apply_update();
         if self.last_upd_check.elapsed() > Duration::from_secs(6 * 3600) {
             self.check_updates();

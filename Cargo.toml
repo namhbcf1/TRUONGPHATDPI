@@ -1,8 +1,8 @@
 [package]
 name = "truongphatdpi"
-version = "1.0.2"
+version = "1.0.3"
 edition = "2021"
-description = "TRUONGPHATDPI Ã¢â‚¬â€ go chan DPI cho Steam"
+description = "TRUONGPHATDPI ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â go chan DPI cho Steam"
 authors = ["TRUONGPHATCOMPUTER"]
 
 [dependencies]

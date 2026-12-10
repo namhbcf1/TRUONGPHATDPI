@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod autostart;
 mod dns_proxy;
 mod doh;
 mod domains;
@@ -91,6 +92,43 @@ fn run() -> Result<(), String> {
                 .unwrap_or_else(|| "tpcomhn.com".to_string());
             std::process::exit(dns_test(&dom));
         }
+        if a == "--install-startup" {
+            match autostart::install() {
+                Ok(how) => {
+                    println!("Đã bật chạy cùng Windows bằng: {how}");
+                    println!("Lệnh: {}", autostart::status().command);
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("LỖI cài auto-start: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if a == "--uninstall-startup" {
+            match autostart::uninstall() {
+                Ok(()) => {
+                    println!("Đã tắt chạy cùng Windows.");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("LỖI gỡ auto-start: {e}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        if a == "--startup-status" {
+            let st = autostart::status();
+            println!("Scheduled Task   : {}", if st.task { "CÓ" } else { "không" });
+            println!("HKCU\\...\\Run    : {}", if st.run_key { "CÓ" } else { "không" });
+            println!("Lệnh khi khởi động: {}", st.command);
+            std::process::exit(0);
+        }
+        if a == "--autostart" {
+            // Do Windows khởi động: bật engine ngay, KHÔNG mở trang promo.
+            std::env::set_var("TRUONGPHAT_AUTOSTART", "1");
+            std::env::set_var("TRUONGPHAT_AUTOON", "1");
+        }
         if a == "--check-update" {
             std::process::exit(check_update());
         }
@@ -149,8 +187,23 @@ fn run() -> Result<(), String> {
         );
     }
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
+    // Chi mot ban chay: neu da co (vi du autostart luc dang nhap + nguoi dung
+    // mo tay), thoat ban thu hai. Neu khong phai autostart thi bao cho nguoi
+    // dung biet, tranh "bam ma khong thay gi".
+    let autostart_mode = std::env::var("TRUONGPHAT_AUTOSTART").is_ok();
+    if single_instance_exists() {
+        elevate::log("single-instance: da co ban chay -> thoat");
+        if !autostart_mode {
+            elevate::message_box(
+                "TRUONGPHATDPI đang chạy sẵn.\nHãy dùng cửa sổ đang mở.",
+                "TRUONGPHATDPI",
+                false,
+            );
+        }
+        return Ok(());
+    }
+
+    let options = eframe::NativeOptions {        viewport: egui::ViewportBuilder::default()
             .with_inner_size([420.0, 430.0])
             .with_min_inner_size([420.0, 430.0])
             .with_resizable(false)
@@ -174,6 +227,38 @@ fn run() -> Result<(), String> {
 
     elevate::log("cua so dong binh thuong");
     Ok(())
+}
+
+/// Kiem tra da co instance nao dang chay chua (named mutex, tu nha khi exit).
+#[cfg(windows)]
+fn single_instance_exists() -> bool {
+    use std::ffi::c_void;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateMutexW(
+            attrs: *const c_void,
+            initial_owner: i32,
+            name: *const u16,
+        ) -> *mut c_void;
+        fn GetLastError() -> u32;
+    }
+    const ERROR_ALREADY_EXISTS: u32 = 183;
+
+    let name: Vec<u16> = "Global\\TRUONGPHATDPI-single\0".encode_utf16().collect();
+    unsafe {
+        let h = CreateMutexW(std::ptr::null(), 0, name.as_ptr());
+        if h.is_null() {
+            return false;
+        }
+        // handle duoc giu toi khi tien trinh thoat (co y khong CloseHandle)
+        GetLastError() == ERROR_ALREADY_EXISTS
+    }
+}
+
+#[cfg(not(windows))]
+fn single_instance_exists() -> bool {
+    false
 }
 
 /// Kiem chung headless: DNS + toàn bộ tên miền Steam.
