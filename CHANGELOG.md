@@ -4,6 +4,15 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.4] — 2026-12-10
+
+### Sửa
+- **Bật engine xong vẫn "Connection refused"**: Windows DNS Client còn giữ
+  địa chỉ độc (`127.0.0.1` / `::1`) đã học trước khi bật, và DoH chỉ trả lời
+  khi có truy vấn mới. Nay `Session::start` tự `ipconfig /flushdns` ngay sau
+  khi DoH chạy. Đo thực tế: trước khi bật `store -> ::1`, sau khi bật
+  `store -> 23.15.142.182`, `HTTP 200` — không cần thao tác tay.
+
 ## [1.0.3] — 2026-12-10
 
 ### Thêm

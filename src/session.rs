@@ -65,6 +65,18 @@ impl Session {
         }
         crate::elevate::log("session: sonicdpi da chay");
 
+        // 4.5. XOA CACHE DNS CUA WINDOWS.
+        //
+        // BAI HOC THUC TE: cache cua Windows DNS Client giu nguyen dia chi doc
+        // (127.0.0.1 / ::1) da hoc TRUOC khi bat engine. DoH chi tra loi khi
+        // co truy van moi, ma Windows khong hoi lai cho den khi het TTL ->
+        // bat engine xong Steam van "Connection refused", nguoi dung tuong app
+        // khong co tac dung.
+        //
+        // Phai flush SAU khi DnsProxy da chay (de truy van moi di qua DoH).
+        crate::steam::flush_dns();
+        crate::elevate::log("session: da flush DNS he thong");
+
         // 5. Lam am cache DNS cho cac host Steam hay dung.
         //
         // VI SAO: moi ten mien CHUA co trong cache phai di DoH (~150-250 ms).
