@@ -4,6 +4,14 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.0.5] — 2026-12-10
+
+### Sửa
+- **Tự cập nhật bị chặn bởi tự bật engine**: app mở lên bật engine ngay, mà
+  bản mới chỉ được áp dụng khi engine TẮT ⇒ bản mới không bao giờ lên. Nay
+  app **chờ kiểm tra/tải cập nhật xong** rồi mới tự bật engine; nếu có bản mới
+  thì cập nhật trước, mở lại, rồi mới bật engine ở bản mới.
+
 ## [1.0.4] — 2026-12-10
 
 ### Sửa

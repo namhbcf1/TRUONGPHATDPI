@@ -563,9 +563,14 @@ impl eframe::App for App {
         self.watch_engine();
         self.pump_jobs();
         // Tự bật engine ngay khi mở app (không cần bấm BẬT).
-        // Chờ áp dụng cập nhật trước đã, để engine không chặn việc cập nhật.
+        //
+        // QUAN TRỌNG: phải CHỜ việc kiểm tra/tải cập nhật xong mới bật engine.
+        // Nếu bật engine trước, `maybe_apply_update` sẽ đợi engine TẮT (mà app
+        // vừa mở thì không ai tắt) -> bản mới không bao giờ được áp dụng.
         if self.auto_on_pending
             && self.update_ready.is_none()
+            && self.upd_rx.is_none()
+            && self.dl_rx.is_none()
             && !self.busy
             && self.session.is_none()
         {
