@@ -57,7 +57,7 @@ phần DNS t viết riêng.
 
 ## Âm thanh (v1.1.1)
 
-- **Mic:** chọn mic nguồn, thêm/xoá cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
+- **Mic:** chọn mic nguồn, thêm/xoá tối đa 8 cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
 - Thu thử mic trong **5 giây**, nghe A/B **Raw** và **Đã khử ồn**; bản thử chỉ giữ trong RAM, không ghi file.
 - Nút **Thu nhỏ xuống khay** đưa cửa sổ xuống icon khay; nhấp icon để mở lại.
 - **Loa:** bắt âm thanh đang phát của loa mặc định Windows (WASAPI loopback) hoặc loa được chọn, rồi phát ra nhiều loa/capture card.

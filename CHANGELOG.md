@@ -8,7 +8,7 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 
 ### Thêm
 - Nút **Thu nhỏ xuống khay** để ẩn cửa sổ và mở lại từ icon khay.
-- Định tuyến mic có thể thêm/xoá cổng đích, thay vì giữ cứng ba ô Mic 1/2/3.
+- Định tuyến mic thêm/xoá cổng đích linh hoạt (tối đa 8), không khóa cứng ba ô.
 - Thu thử mic 5 giây, nghe A/B bản Raw và bản DeepFilterNet đã khử ồn; bản thu chỉ nằm trong RAM.
 
 ### Sửa
