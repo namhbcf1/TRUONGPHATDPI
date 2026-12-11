@@ -20,6 +20,7 @@ mod session;
 mod steam;
 mod supervisor;
 mod tray;
+mod voice_test;
 mod updater;
 mod windivert;
 

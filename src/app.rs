@@ -1,11 +1,11 @@
 //! Giao dien egui — giu phong cach toi cua ban Python.
 
-use std::sync::Arc;
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use egui::{Color32, Rounding, FontId, RichText, Stroke};
+use egui::{Color32, FontId, RichText, Rounding, Stroke};
 
 use crate::audio::{self, AudioMeters, AudioSettings, MicPreset, MicRouter};
 use crate::audio_speaker::Splitter as SpeakerSplitter;
@@ -13,6 +13,7 @@ use crate::domains::{self, Report};
 use crate::session::Session;
 use crate::tray::{Tray, TrayEvent};
 use crate::updater;
+use crate::voice_test::{CaptureJob, TestPlayer, VoiceTake};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -87,23 +88,31 @@ pub struct App {
     audio_meters: Option<std::sync::Arc<AudioMeters>>,
     audio_status: String,
     audio_error: String,
+    voice_test_job: Option<CaptureJob>,
+    voice_test_take: Option<VoiceTake>,
+    voice_test_player: Option<TestPlayer>,
+    voice_test_raw: bool,
+    voice_test_status: String,
 }
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, tray: Tray) -> Self {
         let (audio_inputs, audio_outputs, default_mic, default_speaker) = audio::devices();
         let mut audio_settings = AudioSettings::load();
-        if audio_settings.microphone.is_empty() || !audio_inputs.contains(&audio_settings.microphone) {
+        if audio_settings.microphone.is_empty()
+            || !audio_inputs.contains(&audio_settings.microphone)
+        {
             audio_settings.microphone = if default_mic.is_empty() {
                 audio_inputs.first().cloned().unwrap_or_default()
             } else {
                 default_mic
             };
         }
-        if audio_settings.speaker_source.is_empty() || !audio_outputs.contains(&audio_settings.speaker_source) {
+        if audio_settings.speaker_source.is_empty()
+            || !audio_outputs.contains(&audio_settings.speaker_source)
+        {
             audio_settings.speaker_source = default_speaker;
         }
-        audio_settings.mic_outputs.resize(3, String::new());
         audio_settings.save();
         let mut app = Self {
             session: None,
@@ -148,6 +157,11 @@ impl App {
             audio_meters: None,
             audio_status: "Âm thanh chưa chạy".into(),
             audio_error: String::new(),
+            voice_test_job: None,
+            voice_test_take: None,
+            voice_test_player: None,
+            voice_test_raw: true,
+            voice_test_status: "Chưa có bản thu thử".into(),
         };
         app.check_updates();
         app
@@ -366,14 +380,14 @@ impl App {
         }
 
         // Bấm X -> thu nhỏ xuống khay, không thoát.
-        if ctx.input(|i| i.viewport().close_requested())
-            && !self.exit_requested
-            && !self.hidden
-        {
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested && !self.hidden {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             crate::tray::minimize_to_tray();
             self.hidden = true;
-            self.say("Đã thu nhỏ xuống khay — chuột phải icon để mở lại.", MsgKind::Dim);
+            self.say(
+                "Đã thu nhỏ xuống khay — chuột phải icon để mở lại.",
+                MsgKind::Dim,
+            );
         }
 
         // Thu nhỏ -> xuống khay (thực chất là giữ thu nhỏ + bỏ nút taskbar).
@@ -479,19 +493,12 @@ impl App {
                 self.say("DoH dừng — đang mở lại…", MsgKind::Warn);
                 self.start();
             } else {
-                self.say(
-                    "DoH hỏng liên tục. Bấm TẮT rồi BẬT lại.",
-                    MsgKind::Err,
-                );
+                self.say("DoH hỏng liên tục. Bấm TẮT rồi BẬT lại.", MsgKind::Err);
             }
             return;
         }
 
-        let alive = self
-            .session
-            .as_mut()
-            .map(|s| s.is_alive())
-            .unwrap_or(false);
+        let alive = self.session.as_mut().map(|s| s.is_alive()).unwrap_or(false);
 
         if alive {
             // On dinh lai 60 s thi cho phep cuu tiep (reset bo dem).
@@ -515,10 +522,7 @@ impl App {
                 self.engine_restarts = 9;
                 crate::elevate::log("watchdog: cuu 8 lan van chet -> dung tu cuu");
             }
-            self.say(
-                "Engine hỏng liên tục. Bấm TẮT rồi BẬT lại.",
-                MsgKind::Err,
-            );
+            self.say("Engine hỏng liên tục. Bấm TẮT rồi BẬT lại.", MsgKind::Err);
             return;
         }
 
@@ -559,10 +563,7 @@ impl App {
                 match res {
                     Ok(Some(rel)) => {
                         crate::elevate::log(&format!("updater: co ban {}", rel.tag));
-                        self.say(
-                            format!("Có bản {} — đang tải…", rel.tag),
-                            MsgKind::Warn,
-                        );
+                        self.say(format!("Có bản {} — đang tải…", rel.tag), MsgKind::Warn);
                         self.start_download(rel);
                     }
                     Ok(None) => {
@@ -613,7 +614,9 @@ impl App {
                         self.session = Some(sess);
                         if fixed > 0 {
                             self.say(
-                                format!("Đã gỡ chặn (sửa {fixed} service driver). Đang xử lý Steam…"),
+                                format!(
+                                    "Đã gỡ chặn (sửa {fixed} service driver). Đang xử lý Steam…"
+                                ),
                                 MsgKind::Ok,
                             );
                         } else {
@@ -623,8 +626,7 @@ impl App {
                         // Ly do: engine vua bat xong, DNS/TLS can vai giay on dinh.
                         // Mo Steam ngay se dinh loi -102 (Steam doc DNS truoc khi
                         // go chan kip hoat dong).
-                        self.pending_steam_at =
-                            Some(Instant::now() + Duration::from_secs(10));
+                        self.pending_steam_at = Some(Instant::now() + Duration::from_secs(10));
                         self.say("Da go chan xong - 10 giay nua mo Steam...", MsgKind::Ok);
                     }
                     Err(e) => {
@@ -703,7 +705,11 @@ impl App {
             egui::Align2::CENTER_CENTER,
             label,
             FontId::proportional(24.0),
-            if on { Color32::WHITE } else { Color32::from_rgb(4, 20, 10) },
+            if on {
+                Color32::WHITE
+            } else {
+                Color32::from_rgb(4, 20, 10)
+            },
         );
 
         if resp.clicked() {
@@ -734,8 +740,7 @@ impl App {
         };
 
         let size = egui::vec2(14.0, 14.0);
-        let (rect, _) =
-            ui.allocate_exact_size(size, egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
         let p = ui.painter();
         if pulse > 0.0 {
             let glow = Color32::from_rgba_unmultiplied(
@@ -755,17 +760,22 @@ impl App {
         let (inputs, outputs, default_mic, default_speaker) = audio::devices();
         self.audio_inputs = inputs;
         self.audio_outputs = outputs;
-        if !self.audio_outputs.contains(&self.audio_settings.speaker_source) {
+        if !self
+            .audio_outputs
+            .contains(&self.audio_settings.speaker_source)
+        {
             self.audio_settings.speaker_source = default_speaker;
         }
         if !self.audio_inputs.contains(&self.audio_settings.microphone) {
-            self.audio_settings.microphone = if default_mic.is_empty() { self.audio_inputs.first().cloned().unwrap_or_default() } else { default_mic };
+            self.audio_settings.microphone = if default_mic.is_empty() {
+                self.audio_inputs.first().cloned().unwrap_or_default()
+            } else {
+                default_mic
+            };
         }
-        self.audio_settings.mic_outputs.resize(3, String::new());
         self.audio_settings
             .mic_outputs
             .retain(|name| name.is_empty() || self.audio_outputs.contains(name));
-        self.audio_settings.mic_outputs.resize(3, String::new());
         self.audio_settings
             .speaker_outputs
             .retain(|name| self.audio_outputs.contains(name));
@@ -785,7 +795,7 @@ impl App {
             .cloned()
             .collect();
         if destinations.is_empty() {
-            self.audio_error = "Chọn ít nhất một đích Mic 1/2/3.".into();
+            self.audio_error = "Chọn ít nhất một cổng mic đích.".into();
             return;
         }
         if (self.speaker_splitter.is_some() || self.speaker_start_rx.is_some())
@@ -794,7 +804,9 @@ impl App {
                     || self.audio_settings.speaker_outputs.contains(name)
             })
         {
-            self.audio_error = "Mic và chia loa đang dùng chung cổng; đổi một tuyến để tránh vòng lặp tiếng.".into();
+            self.audio_error =
+                "Mic và chia loa đang dùng chung cổng; đổi một tuyến để tránh vòng lặp tiếng."
+                    .into();
             return;
         }
         if self.mic_start_rx.is_some() || self.mic_router.is_some() {
@@ -826,7 +838,8 @@ impl App {
 
     fn start_speaker_audio(&mut self) {
         if self.audio_settings.speaker_source.is_empty() {
-            self.audio_error = "Không tìm thấy loa nguồn mặc định; bấm Làm mới rồi chọn loa.".into();
+            self.audio_error =
+                "Không tìm thấy loa nguồn mặc định; bấm Làm mới rồi chọn loa.".into();
             return;
         }
         if self.audio_settings.speaker_outputs.is_empty() {
@@ -834,13 +847,18 @@ impl App {
             return;
         }
         if (self.mic_router.is_some() || self.mic_start_rx.is_some())
-            && (self.audio_settings.mic_outputs.contains(&self.audio_settings.speaker_source)
+            && (self
+                .audio_settings
+                .mic_outputs
+                .contains(&self.audio_settings.speaker_source)
                 || self.audio_settings.speaker_outputs.iter().any(|name| {
                     self.audio_settings.mic_outputs.contains(name)
                         || name == &self.audio_settings.microphone
                 }))
         {
-            self.audio_error = "Mic và chia loa đang dùng chung cổng đích; đổi tuyến để tránh vòng lặp tiếng.".into();
+            self.audio_error =
+                "Mic và chia loa đang dùng chung cổng đích; đổi tuyến để tránh vòng lặp tiếng."
+                    .into();
             return;
         }
         if self.speaker_start_rx.is_some() || self.speaker_splitter.is_some() {
@@ -914,6 +932,7 @@ impl App {
     }
 
     fn draw_audio_page(&mut self, ui: &mut egui::Ui) {
+        self.poll_voice_test();
         self.poll_audio_start();
         if let Some(error) = self
             .speaker_splitter
@@ -924,7 +943,9 @@ impl App {
             self.stop_speaker_audio();
         }
         ui.heading("Âm thanh");
-        ui.label(RichText::new("Mic khử ồn và chia loa — chạy độc lập với gỡ chặn DPI.").color(FG_DIM));
+        ui.label(
+            RichText::new("Mic khử ồn và chia loa — chạy độc lập với gỡ chặn DPI.").color(FG_DIM),
+        );
         ui.label(RichText::new(&self.audio_status).color(FG_DIM));
         ui.add_space(10.0);
 
@@ -938,7 +959,11 @@ impl App {
                 ui.label(RichText::new("LOA NGUỒN → NHIỀU LOA").strong().color(AMBER));
                 refresh = ui.button("Làm mới thiết bị").clicked();
             });
-            ui.label(RichText::new("Mặc định Windows được chọn lúc đầu; có thể đổi loa nguồn.").small().color(FG_DIM));
+            ui.label(
+                RichText::new("Mặc định Windows được chọn lúc đầu; có thể đổi loa nguồn.")
+                    .small()
+                    .color(FG_DIM),
+            );
             config_changed |= audio_combo(
                 ui,
                 "Loa nguồn",
@@ -972,16 +997,31 @@ impl App {
                 }
                 let speaker_active = self.speaker_splitter.is_some();
                 let speaker_starting = self.speaker_start_rx.is_some();
-                ui.label(RichText::new(if speaker_active { "Đang chia loa" } else if speaker_starting { "Đang mở loa…" } else { "Đã dừng" }).color(if speaker_active { GREEN } else { FG_DIM }));
-                speaker_action = ui.button(if speaker_active || speaker_starting { "Dừng loa" } else { "Bắt đầu loa" }).clicked();
+                ui.label(
+                    RichText::new(if speaker_active {
+                        "Đang chia loa"
+                    } else if speaker_starting {
+                        "Đang mở loa…"
+                    } else {
+                        "Đã dừng"
+                    })
+                    .color(if speaker_active { GREEN } else { FG_DIM }),
+                );
+                speaker_action = ui
+                    .button(if speaker_active || speaker_starting {
+                        "Dừng loa"
+                    } else {
+                        "Bắt đầu loa"
+                    })
+                    .clicked();
             });
         });
 
         ui.add_space(8.0);
         egui::Frame::group(ui.style()).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("MIC → MIC 1 / MIC 2 / MIC 3").strong().color(CYAN));
-            ui.label(RichText::new("Chọn đích xuất; âm thanh không gửi vào loa nguồn trừ khi bạn chọn cùng thiết bị.").small().color(FG_DIM));
+            ui.label(RichText::new("MIC → CÁC CỔNG ĐÍCH").strong().color(CYAN));
+            ui.label(RichText::new("Thêm/xoá cổng xuất mic theo nhu cầu; thiết bị CABLE Output là mic ảo cho Discord/OBS.").small().color(FG_DIM));
             config_changed |= audio_combo(
                 ui,
                 "Mic nguồn",
@@ -989,20 +1029,37 @@ impl App {
                 &mut self.audio_settings.microphone,
                 &self.audio_inputs,
             );
-            for index in 0..3 {
-                let mut destination = self.audio_settings.mic_outputs.get(index).cloned().unwrap_or_default();
-                if audio_combo(
-                    ui,
-                    &format!("Mic {}", index + 1),
-                    ("audio-mic-dest", index),
-                    &mut destination,
-                    &self.audio_outputs,
-                ) {
-                    self.audio_settings.mic_outputs[index] = destination;
-                    config_changed = true;
-                }
+            let mic_dest_count = self.audio_settings.mic_outputs.len();
+            let mut remove_mic = None;
+            for index in 0..mic_dest_count {
+                let mut destination = self.audio_settings.mic_outputs[index].clone();
+                ui.horizontal(|ui| {
+                    if audio_combo(
+                        ui,
+                        &format!("Mic đích {}", index + 1),
+                        ("audio-mic-dest", index),
+                        &mut destination,
+                        &self.audio_outputs,
+                    ) {
+                        self.audio_settings.mic_outputs[index] = destination;
+                        config_changed = true;
+                    }
+                    if ui.small_button("Xoá").clicked() {
+                        remove_mic = Some(index);
+                    }
+                });
+            }
+            if let Some(index) = remove_mic {
+                self.audio_settings.mic_outputs.remove(index);
+                config_changed = true;
             }
             ui.horizontal(|ui| {
+                if self.audio_settings.mic_outputs.len() < 8
+                    && ui.button("+ Thêm cổng mic").clicked()
+                {
+                    self.audio_settings.mic_outputs.push(String::new());
+                    config_changed = true;
+                }
                 ui.label(RichText::new("Chế độ khử ồn").color(FG_DIM));
                 egui::ComboBox::from_id_salt("audio-mic-preset")
                     .selected_text(self.audio_settings.preset.name())
@@ -1046,8 +1103,12 @@ impl App {
         }
         if refresh {
             self.refresh_audio_devices();
-            if self.mic_router.is_some() || self.mic_start_rx.is_some() { self.stop_mic_audio(); }
-            if self.speaker_splitter.is_some() || self.speaker_start_rx.is_some() { self.stop_speaker_audio(); }
+            if self.mic_router.is_some() || self.mic_start_rx.is_some() {
+                self.stop_mic_audio();
+            }
+            if self.speaker_splitter.is_some() || self.speaker_start_rx.is_some() {
+                self.stop_speaker_audio();
+            }
         }
         if mic_action {
             if self.mic_router.is_some() || self.mic_start_rx.is_some() {
@@ -1067,8 +1128,110 @@ impl App {
             ui.add_space(6.0);
             ui.label(RichText::new(&self.audio_error).color(RED));
         }
+        self.draw_voice_test(ui);
     }
 
+    fn start_voice_test(&mut self) {
+        if self.voice_test_job.is_some() {
+            return;
+        }
+        if self.audio_settings.microphone.is_empty() {
+            self.voice_test_status = "Chọn mic nguồn trước.".into();
+            return;
+        }
+        self.voice_test_player = None;
+        self.voice_test_take = None;
+        self.voice_test_status = "Đang thu mic 5 giây — hãy nói bình thường…".into();
+        self.voice_test_job = Some(CaptureJob::start(
+            self.audio_settings.microphone.clone(),
+            self.audio_settings.preset,
+        ));
+    }
+
+    fn poll_voice_test(&mut self) {
+        let result = self.voice_test_job.as_ref().and_then(CaptureJob::try_take);
+        if let Some(result) = result {
+            self.voice_test_job = None;
+            match result {
+                Ok(take) => {
+                    self.voice_test_take = Some(take);
+                    self.voice_test_status =
+                        "Đã thu xong — nghe Raw và Đã khử ồn để so sánh.".into();
+                }
+                Err(error) => self.voice_test_status = error.to_string(),
+            }
+        }
+        if self
+            .voice_test_player
+            .as_ref()
+            .is_some_and(TestPlayer::finished)
+        {
+            self.voice_test_player = None;
+        }
+    }
+
+    fn play_voice_test(&mut self, raw: bool) {
+        let Some(take) = &self.voice_test_take else {
+            self.voice_test_status = "Thu thử trước rồi hãy nghe.".into();
+            return;
+        };
+        let samples = if raw { &take.raw } else { &take.cleaned };
+        match TestPlayer::play(samples) {
+            Ok(player) => {
+                self.voice_test_player = Some(player);
+                self.voice_test_raw = raw;
+                self.voice_test_status = if raw {
+                    "Đang phát mic gốc…"
+                } else {
+                    "Đang phát bản đã khử ồn…"
+                }
+                .into();
+            }
+            Err(error) => self.voice_test_status = format!("Không phát được: {error:#}"),
+        }
+    }
+
+    fn draw_voice_test(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        egui::Frame::group(ui.style()).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new("THỬ MIC · 5 GIÂY").strong().color(CYAN));
+            ui.label(RichText::new("Bản thu chỉ giữ trong RAM, không ghi file; mic router đang chạy vẫn hoạt động độc lập.").small().color(FG_DIM));
+            ui.horizontal(|ui| {
+                let recording = self.voice_test_job.is_some();
+                let label = if recording { "Đang thu…" } else { "Bắt đầu thu 5 giây" };
+                if ui.add_enabled(!recording, egui::Button::new(label)).clicked() {
+                    self.start_voice_test();
+                }
+                if recording && ui.button("Huỷ thu").clicked() {
+                    if let Some(job) = &self.voice_test_job { job.cancel(); }
+                    self.voice_test_status = "Đang huỷ…".into();
+                }
+                let has_take = self.voice_test_take.is_some();
+                let raw_label = if self.voice_test_player.is_some() && self.voice_test_raw { "Dừng Raw" } else { "Nghe Raw" };
+                let clean_label = if self.voice_test_player.is_some() && !self.voice_test_raw { "Dừng đã khử ồn" } else { "Nghe đã khử ồn" };
+                if ui.add_enabled(has_take, egui::Button::new(raw_label)).clicked() {
+                    if self.voice_test_player.is_some() && self.voice_test_raw {
+                        self.voice_test_player = None;
+                        self.voice_test_status = "Đã dừng nghe Raw".into();
+                    } else {
+                        self.voice_test_player = None;
+                        self.play_voice_test(true);
+                    }
+                }
+                if ui.add_enabled(has_take, egui::Button::new(clean_label)).clicked() {
+                    if self.voice_test_player.is_some() && !self.voice_test_raw {
+                        self.voice_test_player = None;
+                        self.voice_test_status = "Đã dừng nghe bản khử ồn".into();
+                    } else {
+                        self.voice_test_player = None;
+                        self.play_voice_test(false);
+                    }
+                }
+            });
+            ui.label(RichText::new(&self.voice_test_status).color(FG_DIM));
+        });
+    }
 }
 
 fn audio_combo(
@@ -1079,13 +1242,20 @@ fn audio_combo(
     devices: &[String],
 ) -> bool {
     ui.label(RichText::new(label).color(FG_DIM));
-    let shown = if value.is_empty() { "(không dùng)" } else { value.as_str() };
+    let shown = if value.is_empty() {
+        "(không dùng)"
+    } else {
+        value.as_str()
+    };
     let mut changed = false;
     egui::ComboBox::from_id_salt(id)
         .width(300.0)
         .selected_text(shown)
         .show_ui(ui, |ui| {
-            if ui.selectable_value(value, String::new(), "(không dùng)").changed() {
+            if ui
+                .selectable_value(value, String::new(), "(không dùng)")
+                .changed()
+            {
                 changed = true;
             }
             for device in devices {
@@ -1148,6 +1318,8 @@ impl eframe::App for App {
             || self.speaker_start_rx.is_some()
             || self.mic_router.is_some()
             || self.speaker_splitter.is_some()
+            || self.voice_test_job.is_some()
+            || self.voice_test_player.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(400));
         } else {
@@ -1156,75 +1328,88 @@ impl eframe::App for App {
         }
 
         egui::CentralPanel::default()
-            .frame(egui::Frame::none().fill(BG).inner_margin(egui::Margin::same(22.0)))
+            .frame(
+                egui::Frame::none()
+                    .fill(BG)
+                    .inner_margin(egui::Margin::same(22.0)),
+            )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    if ui.selectable_label(!self.audio_page, "Gỡ chặn DPI").clicked() {
+                    if ui
+                        .selectable_label(!self.audio_page, "Gỡ chặn DPI")
+                        .clicked()
+                    {
                         self.audio_page = false;
                     }
                     if ui.selectable_label(self.audio_page, "Âm thanh").clicked() {
                         self.audio_page = true;
                     }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button("Thu nhỏ xuống khay")
+                            .on_hover_text("Ẩn cửa sổ, giữ icon TRUONGPHATDPI ở khay hệ thống")
+                            .clicked()
+                        {
+                            crate::tray::minimize_to_tray();
+                            self.hidden = true;
+                            self.msg = "Đã thu nhỏ xuống khay — nhấp icon để mở lại".into();
+                        }
+                    });
                 });
                 ui.separator();
                 if self.audio_page {
                     self.draw_audio_page(ui);
                 } else {
-                ui.vertical_centered(|ui| {
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("TRUONGPHATDPI")
-                            .size(19.0)
-                            .color(FG)
-                            .strong(),
-                    );
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new("Bật là Steam vào được — không cần chỉnh gì thêm.")
-                            .size(11.0)
-                            .color(FG_DIM),
-                    );
-                    ui.add_space(18.0);
+                    ui.vertical_centered(|ui| {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("TRUONGPHATDPI").size(19.0).color(FG).strong());
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new("Bật là Steam vào được — không cần chỉnh gì thêm.")
+                                .size(11.0)
+                                .color(FG_DIM),
+                        );
+                        ui.add_space(18.0);
 
-                    self.dot(ui);
-                    ui.add_space(4.0);
+                        self.dot(ui);
+                        ui.add_space(4.0);
 
-                    let status = if self.busy {
-                        "Đang xử lý"
-                    } else if self.is_on() {
-                        "Đang bật"
-                    } else {
-                        "Đang tắt"
-                    };
-                    let scol = if self.is_on() {
-                        GREEN
-                    } else if self.busy {
-                        AMBER
-                    } else {
-                        FG_DIM
-                    };
-                    ui.label(RichText::new(status).size(14.0).color(scol));
+                        let status = if self.busy {
+                            "Đang xử lý"
+                        } else if self.is_on() {
+                            "Đang bật"
+                        } else {
+                            "Đang tắt"
+                        };
+                        let scol = if self.is_on() {
+                            GREEN
+                        } else if self.busy {
+                            AMBER
+                        } else {
+                            FG_DIM
+                        };
+                        ui.label(RichText::new(status).size(14.0).color(scol));
 
-                    ui.add_space(16.0);
-                    self.big_button(ui);
-                    ui.add_space(14.0);
+                        ui.add_space(16.0);
+                        self.big_button(ui);
+                        ui.add_space(14.0);
 
-                    // (khong con nut: tu dong mo Steam + tpcomhn.com)
-                    ui.add_space(10.0);
-                    let mc = self.msg_color();
-                    let msg = if self.check_rx.is_some() {
-                        "Đang kiểm tra…".to_string()
-                    } else {
-                        self.msg.clone()
-                    };
-                    ui.label(RichText::new(msg).size(11.0).color(mc));
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
-                            .size(9.0)
-                            .color(FG_DIM),
-                    );
-                });
+                        // (khong con nut: tu dong mo Steam + tpcomhn.com)
+                        ui.add_space(10.0);
+                        let mc = self.msg_color();
+                        let msg = if self.check_rx.is_some() {
+                            "Đang kiểm tra…".to_string()
+                        } else {
+                            self.msg.clone()
+                        };
+                        ui.label(RichText::new(msg).size(11.0).color(mc));
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("v{}", env!("CARGO_PKG_VERSION")))
+                                .size(9.0)
+                                .color(FG_DIM),
+                        );
+                    });
                 }
             });
 
@@ -1266,14 +1451,13 @@ pub fn setup(ctx: &egui::Context) {
     visuals.window_fill = CARD;
     visuals.extreme_bg_color = BG;
     visuals.override_text_color = Some(FG);
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(6.0, 6.0);
     ctx.set_style(style);
 }
-
 
 /// Icon cua so: chu TP tren nen gradient xanh (giong ban Python).
 pub fn window_icon() -> egui::IconData {
@@ -1283,8 +1467,20 @@ pub fn window_icon() -> egui::IconData {
         for x in 0..size {
             let i = (y * size + x) * 4;
             // bo goc
-            let dx = if x < 12 { 12 - x } else if x > size - 13 { x - (size - 13) } else { 0 };
-            let dy = if y < 12 { 12 - y } else if y > size - 13 { y - (size - 13) } else { 0 };
+            let dx = if x < 12 {
+                12 - x
+            } else if x > size - 13 {
+                x - (size - 13)
+            } else {
+                0
+            };
+            let dy = if y < 12 {
+                12 - y
+            } else if y > size - 13 {
+                y - (size - 13)
+            } else {
+                0
+            };
             if dx * dx + dy * dy > 144 {
                 rgba[i + 3] = 0;
                 continue;
@@ -1309,13 +1505,37 @@ pub fn window_icon() -> egui::IconData {
         }
     };
     // chu T: ngang tren + doc giua
-    for x in 12..28 { for y in 21..26 { put(&mut rgba, x, y); } }
-    for x in 18..22 { for y in 21..45 { put(&mut rgba, x, y); } }
+    for x in 12..28 {
+        for y in 21..26 {
+            put(&mut rgba, x, y);
+        }
+    }
+    for x in 18..22 {
+        for y in 21..45 {
+            put(&mut rgba, x, y);
+        }
+    }
     // chu P: doc trai + bung tren
-    for x in 32..36 { for y in 21..45 { put(&mut rgba, x, y); } }
-    for x in 32..45 { for y in 21..26 { put(&mut rgba, x, y); } }
-    for x in 32..45 { for y in 33..38 { put(&mut rgba, x, y); } }
-    for x in 41..45 { for y in 21..38 { put(&mut rgba, x, y); } }
+    for x in 32..36 {
+        for y in 21..45 {
+            put(&mut rgba, x, y);
+        }
+    }
+    for x in 32..45 {
+        for y in 21..26 {
+            put(&mut rgba, x, y);
+        }
+    }
+    for x in 32..45 {
+        for y in 33..38 {
+            put(&mut rgba, x, y);
+        }
+    }
+    for x in 41..45 {
+        for y in 21..38 {
+            put(&mut rgba, x, y);
+        }
+    }
 
     egui::IconData {
         rgba,
@@ -1323,7 +1543,6 @@ pub fn window_icon() -> egui::IconData {
         height: size as u32,
     }
 }
-
 
 /// Nap font he thong Windows de hien du dau tieng Viet.
 ///
@@ -1343,10 +1562,9 @@ fn load_vietnamese_font(ctx: &egui::Context) {
     let mut loaded = false;
     for path in candidates {
         if let Ok(bytes) = std::fs::read(path) {
-            fonts.font_data.insert(
-                "vn".to_owned(),
-                FontData::from_owned(bytes),
-            );
+            fonts
+                .font_data
+                .insert("vn".to_owned(), FontData::from_owned(bytes));
             // dat len dau de duoc uu tien
             fonts
                 .families
@@ -1394,5 +1612,7 @@ fn find_chrome() -> Option<String> {
         candidates.push(format!(r"{local}\Google\Chrome\Application\chrome.exe"));
         candidates.push(format!(r"{local}\Chromium\Application\chrome.exe"));
     }
-    candidates.into_iter().find(|p| std::path::Path::new(p).exists())
+    candidates
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
 }

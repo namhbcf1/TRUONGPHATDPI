@@ -4,6 +4,17 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.1] — 2026-12-11
+
+### Thêm
+- Nút **Thu nhỏ xuống khay** để ẩn cửa sổ và mở lại từ icon khay.
+- Định tuyến mic có thể thêm/xoá cổng đích, thay vì giữ cứng ba ô Mic 1/2/3.
+- Thu thử mic 5 giây, nghe A/B bản Raw và bản DeepFilterNet đã khử ồn; bản thu chỉ nằm trong RAM.
+
+### Sửa
+- Chọn mic mặc định Windows làm mic nguồn ban đầu; loa nguồn tiếp tục lấy thiết bị phát mặc định.
+- Nạp DeepFilterNet trước khi báo mic bắt đầu, và báo lỗi rõ nếu model không nạp được.
+
 ## [1.1.0] — 2026-12-11
 
 ### Thêm

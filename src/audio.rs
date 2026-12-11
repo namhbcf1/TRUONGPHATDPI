@@ -56,7 +56,7 @@ impl Default for AudioSettings {
     fn default() -> Self {
         Self {
             microphone: String::new(),
-            mic_outputs: vec![String::new(); 3],
+            mic_outputs: vec![String::new()],
             speaker_source: String::new(),
             speaker_outputs: Vec::new(),
             preset: MicPreset::Balanced,
@@ -72,12 +72,10 @@ impl AudioSettings {
     }
 
     pub fn load() -> Self {
-        let mut settings = Self::path()
+        Self::path()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .and_then(|text| serde_json::from_str::<Self>(&text).ok())
-            .unwrap_or_default();
-        settings.mic_outputs.resize(3, String::new());
-        settings
+            .unwrap_or_default()
     }
 
     pub fn save(&self) {
@@ -217,7 +215,7 @@ impl MicRouter {
     pub fn start(microphone: &str, outputs: &[String], preset: MicPreset) -> Result<Self> {
         anyhow::ensure!(!microphone.is_empty(), "Chưa chọn mic nguồn");
         let outputs = unique(outputs);
-        anyhow::ensure!(!outputs.is_empty(), "Chọn ít nhất một cổng Mic 1/2/3");
+        anyhow::ensure!(!outputs.is_empty(), "Chọn ít nhất một cổng đích cho mic");
 
         let host = cpal::default_host();
         let mic = find_device(&host, microphone, true)?;
@@ -578,7 +576,7 @@ mod tests {
     #[test]
     fn settings_default_to_three_empty_mic_outputs() {
         let settings = AudioSettings::default();
-        assert_eq!(settings.mic_outputs.len(), 3);
+        assert_eq!(settings.mic_outputs.len(), 1);
         assert!(settings.mic_outputs.iter().all(String::is_empty));
         assert!(settings.speaker_outputs.is_empty());
     }

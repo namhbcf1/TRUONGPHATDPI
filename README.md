@@ -1,7 +1,7 @@
 # TRUONGPHATDPI — bản Rust
 
 Gỡ chặn DPI cho Steam, đồng thời xử lý mic và định tuyến âm thanh loa/mic.
-Bản 1.1.0 phát hành dưới dạng **một file EXE Windows duy nhất**; model khử ồn
+Bản 1.1.1 phát hành dưới dạng **một file EXE Windows duy nhất**; model khử ồn
 DeepFilterNet 3 được nhúng để dùng offline. EXE hiện khoảng **21 MiB** (lớn hơn
 v1.0.8 nhưng vẫn dưới giới hạn 25 MiB/file của Cloudflare Pages).
 
@@ -18,8 +18,7 @@ Bản Python bị hai vấn đề:
 2. **Muốn tăng version về sau** — bản Python phải tự quản số phiên bản, bản
    Rust có sẵn `Cargo.toml`.
 
-Bản Rust giải quyết cả hai: 6 MB, khởi động < 300 ms, version bằng
-`Cargo.toml` + `assets/app.rc`.
+Bản Rust 1.0.0 ban đầu giải quyết hai vấn đề đó; từ v1.1.0, DeepFilterNet và audio routing làm EXE tăng lên khoảng 21 MiB. Phiên bản hiện tại lấy từ `Cargo.toml` và `assets/app.rc`.
 
 ---
 
@@ -56,9 +55,11 @@ ISP chặn **hai lớp riêng biệt**:
 SonicDPI (dùng lại, MIT/Apache-2.0) chỉ làm TLS/QUIC, **không có DoH** — nên
 phần DNS t viết riêng.
 
-## Âm thanh (v1.1.0)
+## Âm thanh (v1.1.1)
 
-- **Mic:** chọn mic nguồn, tối đa ba cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
+- **Mic:** chọn mic nguồn, thêm/xoá cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
+- Thu thử mic trong **5 giây**, nghe A/B **Raw** và **Đã khử ồn**; bản thử chỉ giữ trong RAM, không ghi file.
+- Nút **Thu nhỏ xuống khay** đưa cửa sổ xuống icon khay; nhấp icon để mở lại.
 - **Loa:** bắt âm thanh đang phát của loa mặc định Windows (WASAPI loopback) hoặc loa được chọn, rồi phát ra nhiều loa/capture card.
 - Hai nhánh có nút **Bắt đầu/Dừng** riêng, không tự đổi mic mặc định Windows và không tự chạy audio lúc mở app.
 - Audio chạy độc lập với phiên WinDivert/DoH: bật hoặc dừng audio không làm tắt phiên DPI.
