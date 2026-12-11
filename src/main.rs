@@ -209,9 +209,13 @@ fn run() -> Result<(), String> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([760.0, 700.0])
-            .with_min_inner_size([680.0, 600.0])
+            .with_inner_size([780.0, 720.0])
+            .with_min_inner_size([700.0, 620.0])
             .with_resizable(true)
+            // Thanh tiêu đề chuẩn Windows: [–][X]; không có nút phóng to vì
+            // app không cần. Cả – và X đều đưa cửa sổ xuống khay, không thoát.
+            .with_minimize_button(true)
+            .with_maximize_button(false)
             .with_transparent(false)
             .with_taskbar(false) // app nền: chỉ icon khay, không nút taskbar
             .with_title("TRUONGPHATDPI")

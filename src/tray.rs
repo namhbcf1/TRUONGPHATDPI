@@ -158,6 +158,8 @@ const WM_APP_TRAY: u32 = 0x8000 + 1;
 const WM_APP_TIP: u32 = 0x8000 + 2;
 const WM_COMMAND: u32 = 0x0111;
 const WM_RBUTTONUP: usize = 0x0205;
+const WM_PAINT: u32 = 0x000F;
+const WM_ERASEBKGND: u32 = 0x0014;
 const WM_LBUTTONUP: usize = 0x0202;
 const WM_LBUTTONDBLCLK: usize = 0x0203;
 const NIF_MESSAGE: u32 = 0x1;
@@ -284,7 +286,10 @@ fn show_main_window() {
 }
 
 fn find_window_of_pid(pid: u32) -> Hwnd {
-    let mut ctx = Ctx { pid, found: std::ptr::null_mut() };
+    let mut ctx = Ctx {
+        pid,
+        found: std::ptr::null_mut(),
+    };
     let ptr = &mut ctx as *mut Ctx as isize;
     unsafe {
         EnumWindows(Some(enum_cb), ptr);
@@ -349,6 +354,10 @@ unsafe extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isi
             do_action(w & 0xFFFF);
             0
         }
+        // The hidden tray window has no visible surface, but Windows still
+        // paints it with the light system frame colour in screenshots when
+        // it gets WM_PAINT. Erasing to black keeps the dark UI consistent.
+        WM_PAINT | WM_ERASEBKGND => 1,
         _ => {
             let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             if msg == taskbar {
@@ -367,8 +376,18 @@ fn show_menu(h: Hwnd) {
             return;
         }
         AppendMenuW(menu, MF_STRING, ID_SHOW, wide("Mở TRUONGPHATDPI").as_ptr());
-        AppendMenuW(menu, MF_STRING, ID_TOGGLE, wide("Bật / Tắt gỡ chặn").as_ptr());
-        AppendMenuW(menu, MF_STRING, ID_UPDATE, wide("Kiểm tra cập nhật").as_ptr());
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_TOGGLE,
+            wide("Bật / Tắt gỡ chặn").as_ptr(),
+        );
+        AppendMenuW(
+            menu,
+            MF_STRING,
+            ID_UPDATE,
+            wide("Kiểm tra cập nhật").as_ptr(),
+        );
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, ID_QUIT, wide("Thoát").as_ptr());
 
@@ -414,10 +433,7 @@ fn do_action(cmd: usize) {
 }
 
 fn fill_tip(d: &mut NotifyIconData) {
-    let text = tip_slot()
-        .lock()
-        .map(|t| t.clone())
-        .unwrap_or_default();
+    let text = tip_slot().lock().map(|t| t.clone()).unwrap_or_default();
     let text = if text.is_empty() {
         "TRUONGPHATDPI".to_string()
     } else {
@@ -453,7 +469,12 @@ fn new_nid(h: Hwnd) -> NotifyIconData {
         timeout_or_version: 0,
         info_title: [0u16; 64],
         info_flags: 0,
-        guid: Guid { d1: 0, d2: 0, d3: 0, d4: [0; 8] },
+        guid: Guid {
+            d1: 0,
+            d2: 0,
+            d3: 0,
+            d4: [0; 8],
+        },
         balloon_icon: std::ptr::null_mut(),
     }
 }

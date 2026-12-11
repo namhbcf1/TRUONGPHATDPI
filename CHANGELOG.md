@@ -4,6 +4,18 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.2] — 2026-12-11
+
+### Giao diện
+- Thanh tiêu đề chuẩn Windows: **nút thu nhỏ (–) nằm cạnh nút đóng (X)**; bỏ nút
+  phóng to. Cả hai đều đưa cửa sổ xuống khay, không thoát app.
+- Bố cục lại theo `DESIGN-PLAN.md`: header thương hiệu, tab dạng pill, nền chuyển
+  sắc, card bo 14 px có viền và đường sáng, nút BẬT/TẮT 2 tầng màu có bóng đổ.
+- Badge trạng thái dạng viên thuốc, thông báo lỗi trong hộp đỏ nhạt.
+- Chấm trạng thái có vòng tròn + lõi, nhịp dọc 18 pt.
+- Nút BẬT dùng được bằng bàn phím (Tab + Space/Enter) và có vòng focus.
+- Sửa viền trắng của cửa sổ khay trong ảnh chụp (WM_PAINT không để Windows vẽ nền sáng).
+
 ## [1.1.1] — 2026-12-11
 
 ### Thêm
