@@ -9,6 +9,11 @@ Repo này phát hành theo **MIT** (xem `LICENSE`). Các thành phần đi kèm:
 | egui / eframe | https://github.com/emilk/egui | MIT OR Apache-2.0 | GUI |
 | rustls, webpki-roots | https://github.com/rustls/rustls | Apache-2.0 OR ISC OR MIT | DoH client |
 | libloading, winreg, image | crates.io | MIT/Apache-2.0 | Nạp DLL, đọc registry, icon |
+| cpal, wasapi, crossbeam-queue | crates.io | MIT OR Apache-2.0 | Thu mic, WASAPI loopback loa, hàng đợi audio |
+| DeepFilterNet 3 (`deep_filter`) | https://github.com/Rikorose/DeepFilterNet | MIT OR Apache-2.0 | Khử ồn offline; model/runtime tract được nhúng vào EXE |
+| ndarray, tract-core/hir/onnx/pulse | crates.io | MIT OR Apache-2.0 | Runtime tensor cho DeepFilterNet |
+
+DeepFilterNet license texts được giữ trong `licenses/deepfilternet/`. Các dependency có license riêng đi kèm trong Cargo registry và được tổng hợp bởi metadata Cargo.
 
 ## Ghi chú về LGPL (WinDivert)
 

@@ -1,9 +1,9 @@
 # TRUONGPHATDPI — bản Rust
 
-Gỡ chặn DPI cho Steam. **6 MB**, một file EXE duy nhất, không cần cài gì.
-
-Thay thế bản Python (39.5 MB) — nhỏ hơn **85%**, khởi động tức thì, đủ nhẹ để
-đưa lên Cloudflare (giới hạn 25 MiB/file).
+Gỡ chặn DPI cho Steam, đồng thời xử lý mic và định tuyến âm thanh loa/mic.
+Bản 1.1.0 phát hành dưới dạng **một file EXE Windows duy nhất**; model khử ồn
+DeepFilterNet 3 được nhúng để dùng offline. EXE hiện khoảng **21 MiB** (lớn hơn
+v1.0.8 nhưng vẫn dưới giới hạn 25 MiB/file của Cloudflare Pages).
 
 ---
 
@@ -56,6 +56,14 @@ ISP chặn **hai lớp riêng biệt**:
 SonicDPI (dùng lại, MIT/Apache-2.0) chỉ làm TLS/QUIC, **không có DoH** — nên
 phần DNS t viết riêng.
 
+## Âm thanh (v1.1.0)
+
+- **Mic:** chọn mic nguồn, tối đa ba cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
+- **Loa:** bắt âm thanh đang phát của loa mặc định Windows (WASAPI loopback) hoặc loa được chọn, rồi phát ra nhiều loa/capture card.
+- Hai nhánh có nút **Bắt đầu/Dừng** riêng, không tự đổi mic mặc định Windows và không tự chạy audio lúc mở app.
+- Audio chạy độc lập với phiên WinDivert/DoH: bật hoặc dừng audio không làm tắt phiên DPI.
+- Cấu hình audio được lưu riêng trong `%LOCALAPPDATA%\TRUONGPHATTOOL\audio.json`.
+
 ---
 
 ## Nguồn gốc các thành phần
@@ -66,6 +74,8 @@ phần DNS t viết riêng.
 | WinDivert 2.2.2 | [basil00/WinDivert](https://github.com/basil00/WinDivert) | LGPL-3 (đóng gói động) |
 | DNS-over-HTTPS | tự viết (`doh.rs`) | — |
 | GUI | egui / eframe | MIT OR Apache-2.0 |
+| Audio capture/output | cpal, wasapi, crossbeam-queue | MIT OR Apache-2.0 |
+| Offline mic denoiser | DeepFilterNet 3 + tract | MIT OR Apache-2.0 (license copies: `licenses/deepfilternet/`) |
 
 `sonicdpi.exe` được **nhúng vào binary** (2 MB) và giải nén ra
 `%LOCALAPPDATA%\TRUONGPHATTOOL\sonicdpi\` khi chạy. Người dùng chỉ nhận 1 file.

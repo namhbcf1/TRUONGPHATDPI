@@ -36,6 +36,9 @@ jobs:
           "target.x86_64-pc-windows-gnu.linker = '$linker'" | Out-File -Append $env:USERPROFILE\.cargo\config.toml
           "target.x86_64-pc-windows-gnu.ar = '$(($linker -replace 'gcc\.exe$','ar.exe'))'" | Out-File -Append $env:USERPROFILE\.cargo\config.toml
 
+      - name: Unit tests
+        run: cargo test --release --target x86_64-pc-windows-gnu
+
       - name: Build release
         run: cargo build --release --target x86_64-pc-windows-gnu
 

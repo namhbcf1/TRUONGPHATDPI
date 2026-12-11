@@ -4,6 +4,17 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.0] — 2026-12-11
+
+### Thêm
+- Tích hợp trang Âm thanh vào TRUONGPHATDPI: chia loa nguồn ra nhiều loa/capture card, định tuyến mic đã khử ồn tới tối đa ba cổng, preset tiếng Việt và nút chạy/dừng riêng.
+- Khử ồn DeepFilterNet 3 chạy offline; không tự đổi mic mặc định Windows.
+- DPI và audio chạy độc lập: bật/tắt một bên không làm dừng bên còn lại.
+
+### Ghi chú phát hành
+- Bản Windows x64 có model DeepFilterNet nhúng nên dung lượng tăng đáng kể so với v1.0.8.
+- Tự động cập nhật tiếp tục dùng GitHub Releases và tên asset `TRUONGPHATDPI.exe`.
+
 ## [1.0.8] — 2026-12-10
 
 ### Sửa

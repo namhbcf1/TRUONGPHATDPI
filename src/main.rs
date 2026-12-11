@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod audio;
+mod audio_speaker;
 mod autostart;
 mod dns_proxy;
 mod doh;
@@ -206,9 +208,9 @@ fn run() -> Result<(), String> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([420.0, 430.0])
-            .with_min_inner_size([420.0, 430.0])
-            .with_resizable(false)
+            .with_inner_size([760.0, 700.0])
+            .with_min_inner_size([680.0, 600.0])
+            .with_resizable(true)
             .with_transparent(false)
             .with_taskbar(false) // app nền: chỉ icon khay, không nút taskbar
             .with_title("TRUONGPHATDPI")
