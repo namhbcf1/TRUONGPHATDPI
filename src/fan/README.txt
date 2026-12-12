@@ -1,0 +1,15 @@
+TRUONGPHATDPI | Tab Quạt | Windows x64
+Bấm Quạt để mở FanDeck. Nếu bản độc lập đang chạy, đóng bản đó rồi nhấn Quét lại. Chuyển tab hoặc thu xuống khay vẫn giữ mức quạt. Chọn Tự động để trả quyền cho máy. Thoát hẳn từ biểu tượng khay sẽ yêu cầu khôi phục Auto.
+TRUONGPHATDPI.exe nhúng bộ điều khiển trong assets/fan-engine. Lần đầu mở tab, ứng dụng tạo thư mục phiên bản trong Program Files\TRUONGPHATDPI\FanDeck. Cần quyền quản trị và .NET Framework 4.8. Driver PawnIO chỉ cài riêng khi cần, từ https://pawnio.eu/ .
+Đồng hồ MS-13Q1 hiển thị RPM ước tính từ chu kỳ xung quạt EC (C8/C9, 480000 chia cho bộ đếm), lấy trung vị 3 mẫu. Không có xung hợp lệ sẽ hiện dấu gạch. Không dùng phần trăm lệnh làm RPM. Tham khảo https://github.com/wygodad/ghostdeck/blob/main/Core/Devices.cs . Chưa hiệu chuẩn bằng thiết bị đo ngoài.
+Máy kiểm tra cho khoảng 3.000 RPM ở lệnh 50%, 3.600 RPM ở 60%, 80% và 95%, khoảng 6.500 RPM khi bật Cooler Boost. Nhiệt độ có thể khiến máy tự tăng lệnh cao hơn mức đặt. Nhấn Xem RPM để quay lại biểu đồ sau khi chỉnh lệnh.
+MS-13Q1 / 13Q1EMS1.301 với bảng gốc khớp máy thử nghiệm dùng kênh EC độc lập. Nhấn Nhẹ 50%, Vừa 60%, Mạnh 100% để nâng mức tối thiểu của bảng quạt, hoặc mở Chỉnh lệnh % rồi kéo thanh và thả để áp dụng từng nấc 1%. Auto khôi phục bảng ban đầu. Phần trăm báo về là lệnh của EC, không phải RPM. Máy có thể tự điều chỉnh khi nhiệt độ thay đổi. Không chỉnh nguồn Windows hoặc xung CPU.
+Nếu dừng cưỡng bức, mức tăng có thể còn lưu và lần sau app sẽ từ chối bảng khác bản gốc. Hãy dùng Auto và thoát bình thường. Mức 100% còn bật Cooler Boost, các mức khác tắt Boost do app bật. Mã EC thay đổi các mức tốc độ, không chặn quạt tự tăng khi nóng. Ngưỡng 80 °C bên dưới chỉ áp dụng cho kênh LibreHardwareMonitor.
+Tham khảo https://github.com/boby3110-jpg/msi-fan-control và https://github.com/MControlSuite/msi-ec/pull/819 . Module LpcACPIEC.bin của https://github.com/namazso/PawnIO.Modules/releases/tag/0.2.12
+Chọn kênh theo tên bo mạch hoặc GPU. Kiểm tra đúng đầu cắm trước khi áp dụng. Không dùng cho bơm nước. Một số tên do driver cung cấp chỉ là Fan #1, Fan #2. Mức đặt là PWM, không phải phần trăm RPM. Chọn Auto để khôi phục mức gốc. Không chạy song song với ứng dụng chỉnh quạt khác.
+App dùng nhiệt độ CPU cao nhất đọc được cho quạt bo mạch, nhiệt độ GPU cao nhất cho quạt GPU. Từ 80 °C, mất nhiệt độ hoặc mất tín hiệu từ giao diện, tiến trình Bridge yêu cầu Auto. Không bảo đảm phục hồi khi driver lỗi, Bridge bị dừng cưỡng bức hoặc máy treo.
+Nếu chỉ thấy nhiệt độ hoặc RPM, phần cứng chưa cung cấp kênh tương thích. Không ghi thử thanh ghi EC.
+Thư viện LibreHardwareMonitorLib 0.9.6 và các DLL phụ thuộc lấy từ bản phát hành chính thức https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/tag/v0.9.6
+Mã nguồn thư viện https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/tree/v0.9.6 và giấy phép MPL trong engine/LICENSE.txt.
+
+Biên dịch Bridge.cs cùng Ec.cs bằng csc.exe /platform:x64 /codepage:65001, tham chiếu LibreHardwareMonitorLib.dll. Nếu thay đổi runtime, cập nhật tài nguyên assets/fan-engine và tên thư mục phiên bản trong runtime.rs trước khi chạy cargo build --release.

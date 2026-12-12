@@ -9,7 +9,7 @@ use egui::{Color32, FontId, RichText, Rounding, Stroke};
 
 use crate::audio::{self, AudioMeters, AudioSettings, MicPreset, MicRouter};
 use crate::audio_speaker::Splitter as SpeakerSplitter;
-use crate::domains::{self, Report};
+use crate::domains::{self, Group, Report, State};
 use crate::session::Session;
 use crate::tray::{Tray, TrayEvent};
 use crate::updater;
@@ -18,28 +18,42 @@ use crate::voice_test::{CaptureJob, TestPlayer, VoiceTake};
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
-// "Night studio" palette: deep slate canvas, lifted cards, blue-violet accent.
-const BG: Color32 = Color32::from_rgb(0x0b, 0x10, 0x18);
-const BG_TOP: Color32 = Color32::from_rgb(0x14, 0x1b, 0x2a);
-const CARD: Color32 = Color32::from_rgb(0x16, 0x1d, 0x2b);
-const CARD_HI: Color32 = Color32::from_rgb(0x1d, 0x26, 0x37);
-const BORDER: Color32 = Color32::from_rgb(0x2a, 0x35, 0x48);
-const FG: Color32 = Color32::from_rgb(0xea, 0xee, 0xf6);
-const FG_DIM: Color32 = Color32::from_rgb(0x8b, 0x98, 0xad);
-const GREEN: Color32 = Color32::from_rgb(0x22, 0xc5, 0x5e);
-const GREEN_D: Color32 = Color32::from_rgb(0x15, 0x80, 0x3d);
-const RED: Color32 = Color32::from_rgb(0xf0, 0x55, 0x55);
-const RED_D: Color32 = Color32::from_rgb(0xb0, 0x23, 0x23);
-const AMBER: Color32 = Color32::from_rgb(0xfb, 0xbf, 0x24);
-const CYAN: Color32 = Color32::from_rgb(0x38, 0xbd, 0xf8);
-const ACCENT: Color32 = Color32::from_rgb(0x60, 0x8c, 0xfa);
-const ACCENT_DEEP: Color32 = Color32::from_rgb(0x3b, 0x55, 0xd8);
+// Bảng màu "instrument" — nền mực hơi ngả lục, một sắc hiệu chuẩn duy nhất
+// là xanh tín hiệu. Màu chỉ xuất hiện ở trạng thái, núm nguồn và đường tín hiệu;
+// phần còn lại là chữ và đường kẻ 1 px.
+const BG: Color32 = Color32::from_rgb(0x12, 0x18, 0x20);
+const PANEL: Color32 = Color32::from_rgb(0x1a, 0x23, 0x2d);
+const PANEL_HI: Color32 = Color32::from_rgb(0x21, 0x2c, 0x38);
+const HAIR: Color32 = Color32::from_rgb(0x30, 0x3e, 0x4c);
+const HAIR_HI: Color32 = Color32::from_rgb(0x42, 0x55, 0x65);
+const FG: Color32 = Color32::from_rgb(0xe9, 0xf1, 0xee);
+const FG_DIM: Color32 = Color32::from_rgb(0xb5, 0xc2, 0xcf);
+const FG_MUTE: Color32 = Color32::from_rgb(0x91, 0xa1, 0xb0);
+const GREEN: Color32 = Color32::from_rgb(0x3d, 0xdc, 0x97);
+const RED: Color32 = Color32::from_rgb(0xe5, 0x48, 0x4d);
+const AMBER: Color32 = Color32::from_rgb(0xe0, 0xa3, 0x3e);
+/// Sắc hiệu chuẩn: dùng cho tab đang chọn, focus và liên kết.
+const ACCENT: Color32 = Color32::from_rgb(0x9a, 0xe6, 0xd0);
+const ACCENT_DEEP: Color32 = Color32::from_rgb(0x2b, 0x6e, 0x63);
+
+// Kích thước cố định — giữ nhịp dọc của cả bảng điều khiển.
+const PAD: f32 = 20.0;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Page { Steam, Audio, Fan }
 
 enum MsgKind {
     Dim,
     Ok,
     Warn,
     Err,
+}
+
+/// Thông báo âm thanh thuộc mục nào của trang.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AudioScope {
+    Speaker,
+    Mic,
 }
 
 pub struct App {
@@ -81,7 +95,12 @@ pub struct App {
     frame_count: u32,
     tool_window_done: bool,
     /// Trang đang mở: DPI hoặc Âm thanh.
-    audio_page: bool,
+    page: Page,
+    fan: Option<crate::fan::FanDeck>,
+    /// Hook kiểm thử: ghim vị trí cuộn (px) khi chụp ảnh giao diện.
+    debug_scroll: Option<f32>,
+    /// Đang chờ một lần tự co giãn chiều cao (bật khi đổi trang).
+    fit_pending: bool,
     audio_settings: AudioSettings,
     audio_inputs: Vec<String>,
     audio_outputs: Vec<String>,
@@ -92,6 +111,8 @@ pub struct App {
     audio_meters: Option<std::sync::Arc<AudioMeters>>,
     audio_status: String,
     audio_error: String,
+    /// Thông báo âm thanh thuộc mục nào — hiện ngay dưới mục đó, không ở cuối trang.
+    audio_scope: AudioScope,
     voice_test_job: Option<CaptureJob>,
     voice_test_take: Option<VoiceTake>,
     voice_test_player: Option<TestPlayer>,
@@ -150,7 +171,12 @@ impl App {
             pending_start: false,
             frame_count: 0,
             tool_window_done: false,
-            audio_page: false,
+            page: match std::env::var("TRUONGPHAT_PAGE").as_deref() { Ok("audio") => Page::Audio, Ok("fan") => Page::Fan, _ => Page::Steam },
+            fan: None,
+            debug_scroll: std::env::var("TRUONGPHAT_SCROLL")
+                .ok()
+                .and_then(|v| v.parse::<f32>().ok()),
+            fit_pending: true,
             audio_settings,
             audio_inputs,
             audio_outputs,
@@ -159,14 +185,18 @@ impl App {
             mic_start_rx: None,
             speaker_start_rx: None,
             audio_meters: None,
-            audio_status: "Âm thanh chưa chạy".into(),
+            audio_status: String::new(),
             audio_error: String::new(),
+            audio_scope: AudioScope::Speaker,
             voice_test_job: None,
             voice_test_take: None,
             voice_test_player: None,
             voice_test_raw: true,
             voice_test_status: "Chưa có bản thu thử".into(),
         };
+        if std::env::var("TRUONGPHAT_PROMO").ok().as_deref() == Some("0") {
+            app.promo_done = true;
+        }
         app.check_updates();
         app
     }
@@ -291,6 +321,7 @@ impl App {
             crate::elevate::log("nut BAT: chua co admin -> xin quyen");
             if crate::elevate::elevate() {
                 crate::elevate::log("nut BAT: da mo ban admin, thoat ban hien tai");
+                self.fan.take();
                 std::process::exit(0);
             }
             crate::elevate::log("nut BAT: xin quyen THAT BAI");
@@ -374,6 +405,7 @@ impl App {
                 TrayEvent::Quit => {
                     crate::elevate::log("tray: thoat theo yeu cau");
                     self.exit_requested = true;
+                    self.fan.take();
                     if let Some(s) = self.session.take() {
                         s.stop();
                     }
@@ -386,12 +418,7 @@ impl App {
         // Bấm X -> thu nhỏ xuống khay, không thoát.
         if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested && !self.hidden {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            crate::tray::minimize_to_tray();
-            self.hidden = true;
-            self.say(
-                "Đã thu nhỏ xuống khay — chuột phải icon để mở lại.",
-                MsgKind::Dim,
-            );
+            self.close_to_tray();
         }
 
         // Thu nhỏ -> xuống khay (thực chất là giữ thu nhỏ + bỏ nút taskbar).
@@ -417,6 +444,12 @@ impl App {
             "TRUONGPHATDPI — đang tắt"
         };
         crate::tray::set_tip(tip);
+    }
+
+    fn close_to_tray(&mut self) {
+        crate::tray::minimize_to_tray();
+        self.hidden = true;
+        self.say("Đã ẩn xuống khay. Mở lại từ biểu tượng khay.", MsgKind::Dim);
     }
 
     /// Tự cập nhật: kiểm tra GitHub Releases (mặc định BẬT).
@@ -682,178 +715,221 @@ impl App {
         });
     }
 
-    /// Brand row, segmented tabs and the always-available tray action.
-    fn draw_header(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            let (mark, _) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::hover());
-            paint_mark(ui.painter(), mark);
-            ui.add_space(6.0);
-            ui.vertical(|ui| {
-                ui.label(RichText::new("TRUONGPHATDPI").size(15.5).strong().color(FG));
-                ui.label(
-                    RichText::new("Bộ công cụ mạng & âm thanh")
-                        .size(10.5)
-                        .color(FG_DIM),
-                );
-            });
-            // No in-app window buttons: the standard title bar has – and X,
-            // and both collapse the window to the tray (see handle_shell).
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(
-                    RichText::new(format!("v{}  ·  X = xuống khay", env!("CARGO_PKG_VERSION")))
-                        .size(10.0)
-                        .color(FG_DIM),
-                );
-            });
-        });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| {
-            if pill_tab(ui, !self.audio_page, "Gỡ chặn DPI").clicked() {
-                self.audio_page = false;
-            }
-            if pill_tab(ui, self.audio_page, "Âm thanh").clicked() {
-                self.audio_page = true;
-            }
-        });
-    }
-
-    /// Page one: the DPI toggle, status and feedback, now in a lifted card.
-    fn draw_dpi_page(&mut self, ui: &mut egui::Ui) {
-        let mut go_audio = false;
-        ui_card(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space(6.0);
-                ui.label(
-                    RichText::new("Gỡ chặn DPI cho Steam")
-                        .size(19.0)
-                        .strong()
-                        .color(FG),
-                );
-                ui.label(
-                    RichText::new("Bật là Steam vào được — không cần chỉnh gì thêm.")
-                        .size(11.5)
-                        .color(FG_DIM),
-                );
-                ui.add_space(16.0);
-                self.dot(ui);
-                ui.add_space(6.0);
-
-                let (status, scol) = if self.busy {
-                    ("Đang xử lý…", AMBER)
-                } else if self.is_on() {
-                    ("Đang bật", GREEN)
-                } else {
-                    ("Đang tắt", FG_DIM)
-                };
-                egui::Frame::none()
-                    .fill(scol.gamma_multiply(0.12))
-                    .stroke(Stroke::new(1.0_f32, scol.gamma_multiply(0.35)))
-                    .rounding(Rounding::same(20.0))
-                    .inner_margin(egui::Margin::symmetric(14.0, 6.0))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(status).size(12.5).strong().color(scol));
-                    });
-
-                ui.add_space(16.0);
-                self.big_button(ui);
-                ui.add_space(16.0);
-
-                let mc = self.msg_color();
-                let msg = if self.check_rx.is_some() {
-                    "Đang kiểm tra…".to_string()
-                } else {
-                    self.msg.clone()
-                };
-                ui.label(RichText::new(msg).size(11.5).color(mc));
-                ui.add_space(4.0);
-                if self.is_on() {
-                    ui.label(
-                        RichText::new("Mẹo: bấm TẮT trước khi tắt máy, chạy lại app rồi mới BẬT.")
-                            .size(10.0)
-                            .color(FG_DIM),
-                    );
-                }
-                // Extra entry point so the audio tools are never hidden behind
-                // a tab that is hard to hit; also sets the section's purpose.
-                ui.add_space(10.0);
-                if ui
-                    .button("Mở công cụ Âm thanh (mic + loa)  →")
-                    .on_hover_text("Khử ồn mic, chia loa, thử mic 5 giây")
-                    .clicked()
-                {
-                    go_audio = true;
-                }
-                ui.add_space(6.0);
-            });
-        });
-        if go_audio {
-            self.audio_page = true;
+    /// Trang thai ngan gon dung o header va tren bang dieu khien.
+    fn state_word(&self) -> (&'static str, Color32) {
+        if self.busy {
+            ("đang xử lý", AMBER)
+        } else if self.is_on() {
+            ("đang bật", GREEN)
+        } else {
+            ("đang tắt", FG_MUTE)
         }
     }
 
-    fn big_button(&mut self, ui: &mut egui::Ui) {
-        let on = self.is_on();
-        let (fill, fill_dark, label) = if self.busy {
-            (CARD, CARD, "...")
-        } else if on {
-            (RED, RED_D, "TẮT")
-        } else {
-            (GREEN, GREEN_D, "BẬT")
-        };
+    /// Hàng thương hiệu + tab + trạng thái sống. Không dùng card: cả cửa sổ là
+    /// một mặt máy, chia bằng đường kẻ 1 px.
+    fn draw_header(&mut self, ui: &mut egui::Ui) {
+        let header = ui.horizontal(|ui| {
+            let (mark, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+            paint_mark(ui.painter(), mark);
+            ui.add_space(11.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
+                ui.label(semi_text("TRUONGPHATDPI", 14.5).color(FG));
+            });
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if window_button(ui, true) {
+                    self.close_to_tray();
+                }
+                if window_button(ui, false) {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                }
+                ui.add_space(8.0);
+                ui.label(reg_text(format!("v{}", env!("CARGO_PKG_VERSION")), 11.0).color(FG_MUTE));
+                ui.add_space(14.0);
+                let (state, color) = self.state_word();
+                status_line(ui, state, color);
+            });
+        });
+        if header.response.contains_pointer()
+            && !ui.ctx().is_using_pointer()
+            && ui.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary))
+        {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
 
-        // Keyboard/accessibility: Space/Enter must toggle like a click.
-        let size = egui::vec2(280.0, 78.0);
-        let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
+        ui.add_space(13.0);
+        rule(ui);
+        ui.add_space(7.0);
+
+        ui.horizontal(|ui| {
+            let width = (ui.available_width() - 2.0 * ui.spacing().item_spacing.x) / 3.0;
+            for (page, label) in [(Page::Steam, "Steam"), (Page::Audio, "Âm thanh"), (Page::Fan, "Quạt")] {
+                if page_tab(ui, self.page == page, label, width, page) && self.page != page {
+                    self.page = page;
+                    self.fit_pending = true;
+                }
+            }
+        });
+    }
+
+    /// Trang chính: một khối tiêu đề, một điều khiển nguồn, rồi đường tín hiệu.
+    fn draw_dpi_page(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(22.0);
+
+        self.power_control(ui);
+
+        ui.add_space(12.0);
+        let mc = self.msg_color();
+        let msg = if self.check_rx.is_some() {
+            "Đang kiểm tra…".to_string()
+        } else {
+            self.msg.clone()
+        };
+        ui.horizontal(|ui| {
+            ui.add_space(2.0);
+            ui.label(reg_text(msg, 12.0).color(mc));
+        });
+
+        ui.add_space(20.0);
+        rule(ui);
+        ui.add_space(15.0);
+        self.draw_pipeline(ui);
+        ui.add_space(15.0);
+        rule(ui);
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if text_button(ui, "Kiểm tra Steam") {
+                self.check_steam();
+            }
+            ui.add_space(22.0);
+            if text_button(ui, "Mở Âm thanh") {
+                self.page = Page::Audio;
+                self.fit_pending = true;
+            }
+        });
+        if self.is_on() {
+            ui.add_space(9.0);
+            ui.label(
+                reg_text(
+                    "Bấm Tắt trước khi tắt máy.",
+                    11.0,
+                )
+                .color(FG_MUTE),
+            );
+        }
+        ui.add_space(8.0);
+    }
+
+    /// Khối điều khiển nguồn: cả thanh bấm được, khoá trạng thái nằm bên phải.
+    fn power_control(&mut self, ui: &mut egui::Ui) {
+        let on = self.is_on();
+        let busy = self.busy;
+        let width = ui.available_width();
+        let (rect, mut resp) =
+            ui.allocate_exact_size(egui::vec2(width, 82.0), egui::Sense::click());
+
+        // Bàn phím: Space/Enter cũng bật/tắt như một cú bấm.
         if resp.has_focus()
-            && ui.input(|input| {
-                input.key_pressed(egui::Key::Space) || input.key_pressed(egui::Key::Enter)
-            })
+            && ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter))
         {
             resp.mark_changed();
         }
+
+        let base = if on {
+            mix(PANEL, GREEN, 0.07)
+        } else {
+            PANEL
+        };
+        let edge = if resp.hovered() && !busy {
+            HAIR_HI
+        } else if on {
+            mix(HAIR, GREEN, 0.45)
+        } else {
+            HAIR
+        };
+
+        let p = ui.painter();
+        p.rect(rect, Rounding::same(12.0), base, Stroke::new(1.0_f32, edge));
         if resp.has_focus() {
-            ui.painter().rect_stroke(
+            p.rect_stroke(
                 rect.expand(3.0),
-                Rounding::same(23.0),
+                Rounding::same(15.0),
                 Stroke::new(2.0_f32, ACCENT),
             );
         }
 
-        let painter = ui.painter();
-        let lift = if resp.hovered() && !self.busy {
-            2.0
+        let state_color = if busy {
+            AMBER
+        } else if on {
+            GREEN
         } else {
-            0.0
+            FG_MUTE
         };
-        let rect = rect.translate(egui::vec2(0.0, -lift));
-        // Soft drop shadow, then a 2-tone body so it reads as a lit button.
-        painter.rect_filled(
-            rect.translate(egui::vec2(0.0, 6.0)).expand(1.0),
-            Rounding::same(20.0),
-            Color32::from_black_alpha(70),
-        );
-        painter.rect_filled(rect, Rounding::same(20.0), fill_dark);
-        let top = egui::Rect::from_min_max(
-            rect.min,
-            egui::pos2(rect.max.x, rect.min.y + rect.height() * 0.66),
-        );
-        painter.rect_filled(top, Rounding::same(20.0), fill);
-        painter.rect_stroke(
-            rect,
-            Rounding::same(20.0),
-            Stroke::new(1.0_f32, Color32::from_white_alpha(if on { 40 } else { 90 })),
+
+        // Biểu tượng nguồn: vòng hở + nhát đứng, vẽ bằng tay cho đúng tỉ lệ.
+        let center = egui::pos2(rect.left() + 38.0, rect.center().y);
+        let gap = 0.72_f32;
+        let mut prev: Option<egui::Pos2> = None;
+        for step in 0..=40 {
+            let t = step as f32 / 40.0;
+            let angle = gap + t * (std::f32::consts::TAU - gap * 2.0) - std::f32::consts::FRAC_PI_2;
+            let point = center + egui::vec2(angle.cos(), angle.sin()) * 13.0;
+            if let Some(q) = prev {
+                // chỉ vẽ cung phía dưới chỗ hở
+                if angle.sin() > -0.95 {
+                    p.line_segment([q, point], Stroke::new(1.6_f32, state_color));
+                }
+            }
+            prev = Some(point);
+        }
+        p.line_segment(
+            [center + egui::vec2(0.0, -17.0), center + egui::vec2(0.0, -9.0)],
+            Stroke::new(1.8_f32, state_color),
         );
 
-        painter.text(
-            rect.center(),
+        p.text(
+            egui::pos2(rect.left() + 66.0, rect.center().y - 10.0),
+            egui::Align2::LEFT_CENTER,
+            "Gỡ chặn DPI",
+            FontId::new(15.5, semibold_family()),
+            FG,
+        );
+        let sub = if busy {
+            "Đang bật…"
+        } else if on {
+            "Đang bật"
+        } else {
+            "Đang tắt"
+        };
+        p.text(
+            egui::pos2(rect.left() + 66.0, rect.center().y + 11.0),
+            egui::Align2::LEFT_CENTER,
+            sub,
+            FontId::proportional(11.5),
+            if busy { AMBER } else { FG_DIM },
+        );
+
+        // Khoá bên phải — chỗ duy nhất mang màu đặc.
+        let key = egui::Rect::from_center_size(
+            egui::pos2(rect.right() - 72.0, rect.center().y),
+            egui::vec2(104.0, 40.0),
+        );
+        let (key_fill, key_text, ink) = if busy {
+            (mix(PANEL_HI, AMBER, 0.18), "…", AMBER)
+        } else if on {
+            (RED, "TẮT", Color32::from_rgb(0x22, 0x06, 0x08))
+        } else {
+            (GREEN, "BẬT", Color32::from_rgb(0x04, 0x14, 0x0e))
+        };
+        p.rect_filled(key, Rounding::same(9.0), key_fill);
+        p.text(
+            key.center(),
             egui::Align2::CENTER_CENTER,
-            label,
-            FontId::proportional(23.0),
-            if on {
-                Color32::WHITE
-            } else {
-                Color32::from_rgb(4, 20, 10)
-            },
+            key_text,
+            FontId::new(14.0, semibold_family()),
+            ink,
         );
 
         if resp.clicked() || (resp.has_focus() && resp.changed()) {
@@ -863,41 +939,32 @@ impl App {
                 self.start();
             }
         }
-        if resp.hovered() && !self.busy {
+        if resp.hovered() && !busy {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
 
-    fn dot(&self, ui: &mut egui::Ui) {
-        let t = self.t0.elapsed().as_secs_f32();
-        let pulse = if self.is_on() {
-            0.5 + 0.5 * (t * 4.0).sin()
-        } else {
-            0.0
-        };
-        let color = if self.is_on() {
-            GREEN
-        } else if self.busy {
-            AMBER
-        } else {
-            FG_DIM
-        };
+    /// Hai lớp chặn của nhà mạng, vẽ như hai tầng tín hiệu đang chạy.
+    fn draw_pipeline(&mut self, ui: &mut egui::Ui) {
+        let dns_ok = self
+            .session
+            .as_ref()
+            .map(|s| s.dns.is_running())
+            .unwrap_or(false);
+        let tls_ok = self
+            .session
+            .as_mut()
+            .map(|s| s.sup.is_running())
+            .unwrap_or(false);
 
-        // A steady vertical rhythm: 18 pt reserve, 10 pt ring, 4 pt core.
-        let size = egui::vec2(18.0, 18.0);
-        let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let p = ui.painter();
-        if pulse > 0.0 {
-            let glow = Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                (70.0 * pulse) as u8,
-            );
-            p.circle_filled(rect.center(), 9.0, glow);
-        }
-        p.circle_stroke(rect.center(), 7.0, Stroke::new(1.5_f32, color.gamma_multiply(0.55)));
-        p.circle_filled(rect.center(), 4.0, color);
+        ui.horizontal(|ui| {
+            ui.label(semi_text("Đường tín hiệu", 14.0).color(FG));
+        });
+        ui.add_space(10.0);
+
+        stage_row(ui, "DNS", "Phân giải tên miền", dns_ok);
+        ui.add_space(7.0);
+        stage_row(ui, "TLS", "Kết nối Steam", tls_ok);
     }
 }
 
@@ -929,6 +996,7 @@ impl App {
     }
 
     fn start_mic_audio(&mut self) {
+        self.audio_scope = AudioScope::Mic;
         if self.audio_settings.microphone.is_empty() {
             self.audio_error = "Chọn mic trước.".into();
             return;
@@ -983,6 +1051,7 @@ impl App {
     }
 
     fn start_speaker_audio(&mut self) {
+        self.audio_scope = AudioScope::Speaker;
         if self.audio_settings.speaker_source.is_empty() {
             self.audio_error =
                 "Không tìm thấy loa nguồn mặc định; bấm Làm mới rồi chọn loa.".into();
@@ -1042,11 +1111,13 @@ impl App {
                 }
                 Ok(Err(error)) => {
                     self.mic_start_rx = None;
+                    self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic đã dừng".into();
                     self.audio_error = error;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.mic_start_rx = None;
+                    self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic không khởi động được".into();
                     self.audio_error = "Luồng mở mic đã dừng bất ngờ.".into();
                 }
@@ -1057,6 +1128,7 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok(splitter)) => {
                     self.speaker_start_rx = None;
+                    self.audio_scope = AudioScope::Speaker;
                     self.audio_error = splitter.warnings().join("; ");
                     self.speaker_splitter = Some(splitter);
                     self.audio_status = "Chia loa đang chạy".into();
@@ -1064,11 +1136,13 @@ impl App {
                 }
                 Ok(Err(error)) => {
                     self.speaker_start_rx = None;
+                    self.audio_scope = AudioScope::Speaker;
                     self.audio_status = "Chia loa đã dừng".into();
                     self.audio_error = error;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.speaker_start_rx = None;
+                    self.audio_scope = AudioScope::Speaker;
                     self.audio_status = "Chia loa không khởi động được".into();
                     self.audio_error = "Luồng loopback loa đã dừng bất ngờ.".into();
                 }
@@ -1088,198 +1162,232 @@ impl App {
             self.audio_error = error;
             self.stop_speaker_audio();
         }
-        ui.label(RichText::new("Âm thanh").size(19.0).strong().color(FG));
-        ui.label(
-            RichText::new("Mic khử ồn và chia loa — chạy độc lập với gỡ chặn DPI.").color(FG_DIM),
-        );
-        ui.label(RichText::new(&self.audio_status).size(11.0).color(FG_DIM));
-        ui.add_space(10.0);
+
+        ui.add_space(14.0);
 
         let mut refresh = false;
         let mut config_changed = false;
         let mut mic_action = false;
         let mut speaker_action = false;
-        ui_card(ui, |ui| {
-            ui.horizontal(|ui| {
-                section_title(ui, "LOA NGUỒN → NHIỀU LOA", AMBER);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    refresh = ui.button("Làm mới thiết bị").clicked();
-                });
+
+        // --- Loa ---
+        ui.horizontal(|ui| {
+            ui.label(semi_text("Chia loa", 17.0).color(FG));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if text_button(ui, "Làm mới thiết bị") {
+                    refresh = true;
+                }
             });
-            ui.label(
-                RichText::new("Mặc định Windows được chọn lúc đầu; có thể đổi loa nguồn.")
-                    .small()
-                    .color(FG_DIM),
-            );
-            config_changed |= audio_combo(
-                ui,
-                "Loa nguồn",
-                "audio-speaker-source",
-                &mut self.audio_settings.speaker_source,
-                &self.audio_outputs,
-            );
-            let mut remove_speaker = None;
-            for (index, destination) in self.audio_settings.speaker_outputs.iter_mut().enumerate() {
-                ui.horizontal(|ui| {
-                    config_changed |= audio_combo(
-                        ui,
-                        &format!("Loa {}", index + 1),
-                        ("audio-speaker-dest", index),
-                        destination,
-                        &self.audio_outputs,
-                    );
-                    if ui.small_button("Xoá").clicked() {
-                        remove_speaker = Some(index);
-                    }
-                });
-            }
-            if let Some(index) = remove_speaker {
-                self.audio_settings.speaker_outputs.remove(index);
-                config_changed = true;
-            }
+        });
+        ui.add_space(8.0);
+        config_changed |= audio_combo(
+            ui,
+            "Loa nguồn",
+            "audio-speaker-source",
+            &mut self.audio_settings.speaker_source,
+            &self.audio_outputs,
+        );
+        ui.add_space(2.0);
+        let mut remove_speaker = None;
+        for (index, destination) in self.audio_settings.speaker_outputs.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                if ui.button("+ Thêm loa/capture card").clicked() {
-                    self.audio_settings.speaker_outputs.push(String::new());
+                config_changed |= audio_combo(
+                    ui,
+                    &format!("Loa {}", index + 1),
+                    ("audio-speaker-dest", index),
+                    destination,
+                    &self.audio_outputs,
+                );
+                if icon_button(ui, "Xoá").clicked() {
+                    remove_speaker = Some(index);
+                }
+            });
+        }
+        if let Some(index) = remove_speaker {
+            self.audio_settings.speaker_outputs.remove(index);
+            config_changed = true;
+        }
+        if add_button(ui, "+ Thêm loa / capture card") {
+            self.audio_settings.speaker_outputs.push(String::new());
+            config_changed = true;
+        }
+        ui.add_space(10.0);
+        rule(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let active = self.speaker_splitter.is_some();
+            let starting = self.speaker_start_rx.is_some();
+            let (label, color) = if active {
+                ("Đang chia loa", GREEN)
+            } else if starting {
+                ("Đang mở loa…", AMBER)
+            } else {
+                ("Loa đang tắt", FG_MUTE)
+            };
+            status_line(ui, label, color);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if active || starting {
+                    speaker_action = action_button(ui, "Dừng loa", RED);
+                } else {
+                    speaker_action = action_button(ui, "Bắt đầu loa", GREEN);
+                }
+            });
+        });
+        // Phản hồi nằm ngay dưới nút vừa bấm, không ở cuối trang.
+        if self.audio_scope == AudioScope::Speaker {
+            if !self.audio_error.is_empty() {
+                ui.add_space(10.0);
+                error_note(ui, &self.audio_error);
+            } else if !self.audio_status.is_empty() {
+                ui.add_space(8.0);
+                ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
+            }
+        }
+
+        // --- Mic ---
+        ui.add_space(14.0);
+        rule(ui);
+        ui.add_space(14.0);
+        ui.label(semi_text("Micro", 17.0).color(FG));
+        ui.add_space(2.0);
+        ui.label(
+            reg_text(
+                "Tối đa 8 cổng đích.",
+                11.5,
+            )
+            .color(FG_MUTE),
+        );
+        ui.add_space(8.0);
+        config_changed |= audio_combo(
+            ui,
+            "Mic nguồn",
+            "audio-mic-source",
+            &mut self.audio_settings.microphone,
+            &self.audio_inputs,
+        );
+        ui.add_space(2.0);
+        let mic_dest_count = self.audio_settings.mic_outputs.len();
+        let mut remove_mic = None;
+        for index in 0..mic_dest_count {
+            let mut destination = self.audio_settings.mic_outputs[index].clone();
+            ui.horizontal(|ui| {
+                if audio_combo(
+                    ui,
+                    &format!("Mic đích {}", index + 1),
+                    ("audio-mic-dest", index),
+                    &mut destination,
+                    &self.audio_outputs,
+                ) {
+                    self.audio_settings.mic_outputs[index] = destination;
                     config_changed = true;
                 }
-                let speaker_active = self.speaker_splitter.is_some();
-                let speaker_starting = self.speaker_start_rx.is_some();
-                ui.label(
-                    RichText::new(if speaker_active {
-                        "Đang chia loa"
-                    } else if speaker_starting {
-                        "Đang mở loa…"
-                    } else {
-                        "Đã dừng"
-                    })
-                    .color(if speaker_active { GREEN } else { FG_DIM }),
-                );
-                speaker_action = ui
-                    .button(if speaker_active || speaker_starting {
-                        "Dừng loa"
-                    } else {
-                        "Bắt đầu loa"
-                    })
-                    .clicked();
+                if icon_button(ui, "Xoá").clicked() {
+                    remove_mic = Some(index);
+                }
             });
+        }
+        if let Some(index) = remove_mic {
+            self.audio_settings.mic_outputs.remove(index);
+            config_changed = true;
+        }
+        if self.audio_settings.mic_outputs.len() < 8
+            && add_button(ui, "+ Thêm cổng mic")
+        {
+            self.audio_settings.mic_outputs.push(String::new());
+            config_changed = true;
+        }
+
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.label(reg_text("Chế độ khử ồn", 12.0).color(FG_DIM));
+            ui.add_space(10.0);
+            egui::ComboBox::from_id_salt("audio-mic-preset")
+                .width(190.0)
+                .selected_text(
+                    RichText::new(self.audio_settings.preset.name())
+                        .size(12.5)
+                        .color(FG),
+                )
+                .show_ui(ui, |ui| {
+                    for preset in [
+                        MicPreset::Balanced,
+                        MicPreset::Keyboard,
+                        MicPreset::Quiet,
+                        MicPreset::Noisy,
+                    ] {
+                        if ui
+                            .selectable_value(
+                                &mut self.audio_settings.preset,
+                                preset,
+                                preset.name(),
+                            )
+                            .changed()
+                        {
+                            config_changed = true;
+                        }
+                    }
+                });
         });
 
         ui.add_space(10.0);
-        ui_card(ui, |ui| {
-            section_title(ui, "MIC → CÁC CỔNG ĐÍCH", CYAN);
-            ui.label(RichText::new("Thêm/xoá cổng xuất mic theo nhu cầu; thiết bị CABLE Output là mic ảo cho Discord/OBS.").small().color(FG_DIM));
-            config_changed |= audio_combo(
-                ui,
-                "Mic nguồn",
-                "audio-mic-source",
-                &mut self.audio_settings.microphone,
-                &self.audio_inputs,
-            );
-            let mic_dest_count = self.audio_settings.mic_outputs.len();
-            let mut remove_mic = None;
-            for index in 0..mic_dest_count {
-                let mut destination = self.audio_settings.mic_outputs[index].clone();
-                ui.horizontal(|ui| {
-                    if audio_combo(
-                        ui,
-                        &format!("Mic đích {}", index + 1),
-                        ("audio-mic-dest", index),
-                        &mut destination,
-                        &self.audio_outputs,
-                    ) {
-                        self.audio_settings.mic_outputs[index] = destination;
-                        config_changed = true;
-                    }
-                    if ui.small_button("Xoá").clicked() {
-                        remove_mic = Some(index);
-                    }
-                });
-            }
-            if let Some(index) = remove_mic {
-                self.audio_settings.mic_outputs.remove(index);
-                config_changed = true;
-            }
-            ui.horizontal(|ui| {
-                if self.audio_settings.mic_outputs.len() < 8
-                    && ui.button("+ Thêm cổng mic").clicked()
-                {
-                    self.audio_settings.mic_outputs.push(String::new());
-                    config_changed = true;
+        rule(ui);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            let mic_active = self.mic_router.is_some();
+            let mic_starting = self.mic_start_rx.is_some();
+            let (mic_label, mic_color) = if mic_active {
+                ("Mic đang chạy", GREEN)
+            } else if mic_starting {
+                ("Đang mở mic…", AMBER)
+            } else {
+                ("Mic đang tắt", FG_MUTE)
+            };
+            status_line(ui, mic_label, mic_color);
+            if let Some(meters) = &self.audio_meters {
+                let model_state = meters
+                    .denoise_state
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                match model_state {
+                    1 => status_line(ui, "DeepFilterNet 3", GREEN),
+                    0 => status_line(ui, "Đang nạp model", AMBER),
+                    _ => status_line(ui, "Passthrough — model lỗi", AMBER),
                 }
-                ui.label(RichText::new("Chế độ khử ồn").color(FG_DIM));
-                egui::ComboBox::from_id_salt("audio-mic-preset")
-                    .selected_text(self.audio_settings.preset.name())
-                    .show_ui(ui, |ui| {
-                        for preset in [
-                            MicPreset::Balanced,
-                            MicPreset::Keyboard,
-                            MicPreset::Quiet,
-                            MicPreset::Noisy,
-                        ] {
-                            if ui
-                                .selectable_value(
-                                    &mut self.audio_settings.preset,
-                                    preset,
-                                    preset.name(),
-                                )
-                                .changed()
-                            {
-                                config_changed = true;
-                            }
-                        }
-                    });
-            });
-            ui.horizontal(|ui| {
-                let mic_active = self.mic_router.is_some();
-                let mic_starting = self.mic_start_rx.is_some();
-                ui.label(
-                    RichText::new(if mic_active {
-                        "Đang chạy"
-                    } else if mic_starting {
-                        "Đang mở mic…"
-                    } else {
-                        "Đã dừng"
-                    })
-                    .color(if mic_active { GREEN } else { FG_DIM }),
-                );
-                mic_action = ui
-                    .button(if mic_active || mic_starting {
-                        "Dừng mic"
-                    } else {
-                        "Bắt đầu mic"
-                    })
-                    .clicked();
-                if let Some(meters) = &self.audio_meters {
-                    let (input_db, output_db) = meters.mic_levels();
-                    ui.label(
-                        RichText::new(format!("Vào {:.0} · Ra {:.0} dBFS", input_db, output_db))
-                            .color(FG_DIM),
-                    );
-                    let model_state = meters
-                        .denoise_state
-                        .load(std::sync::atomic::Ordering::Relaxed);
-                    let model_label = match model_state {
-                        0 => "DeepFilterNet đang nạp…",
-                        1 => "Khử ồn DeepFilterNet đang bật",
-                        _ => "Không nạp được model; mic đang passthrough",
-                    };
-                    ui.label(RichText::new(model_label).color(if model_state == 1 {
-                        GREEN
-                    } else {
-                        AMBER
-                    }));
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if mic_active || mic_starting {
+                    mic_action = action_button(ui, "Dừng mic", RED);
+                } else {
+                    mic_action = action_button(ui, "Bắt đầu mic", GREEN);
                 }
             });
         });
+        if self.audio_scope == AudioScope::Mic {
+            if !self.audio_error.is_empty() {
+                ui.add_space(10.0);
+                error_note(ui, &self.audio_error);
+            } else if !self.audio_status.is_empty() {
+                ui.add_space(8.0);
+                ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
+            }
+        }
+        if let Some(meters) = &self.audio_meters {
+            let (input_db, output_db) = meters.mic_levels();
+            ui.add_space(10.0);
+            db_meter(ui, "Vào", input_db);
+            ui.add_space(5.0);
+            db_meter(ui, "Ra", output_db);
+        }
 
         if config_changed {
             self.audio_settings.save();
             if self.mic_router.is_some() || self.mic_start_rx.is_some() {
                 self.stop_mic_audio();
+                self.audio_scope = AudioScope::Mic;
                 self.audio_status = "Đổi thiết bị/preset — bấm Bắt đầu mic để áp dụng".into();
             }
             if self.speaker_splitter.is_some() || self.speaker_start_rx.is_some() {
                 self.stop_speaker_audio();
+                self.audio_scope = AudioScope::Speaker;
                 self.audio_status = "Đổi tuyến loa — bấm Bắt đầu loa để áp dụng".into();
             }
         }
@@ -1306,18 +1414,7 @@ impl App {
                 self.start_speaker_audio();
             }
         }
-        if !self.audio_error.is_empty() {
-            ui.add_space(8.0);
-            egui::Frame::none()
-                .fill(RED.gamma_multiply(0.12))
-                .stroke(Stroke::new(1.0_f32, RED.gamma_multiply(0.35)))
-                .rounding(Rounding::same(9.0))
-                .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new(&self.audio_error).size(11.5).color(RED));
-                });
-        }
+
         self.draw_voice_test(ui);
     }
 
@@ -1382,180 +1479,467 @@ impl App {
     }
 
     fn draw_voice_test(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(10.0);
-        ui_card(ui, |ui| {
-            section_title(ui, "THỬ MIC · 5 GIÂY", ACCENT);
-            ui.label(RichText::new("Bản thu chỉ giữ trong RAM, không ghi file; mic router đang chạy vẫn hoạt động độc lập.").small().color(FG_DIM));
-            ui.horizontal(|ui| {
-                let recording = self.voice_test_job.is_some();
-                let label = if recording {
-                    "Đang thu…"
+        ui.add_space(14.0);
+        rule(ui);
+        ui.add_space(14.0);
+        ui.label(semi_text("Thử mic", 17.0).color(FG));
+        ui.add_space(8.0);
+
+        let recording = self.voice_test_job.is_some();
+        let has_take = self.voice_test_take.is_some();
+        ui.horizontal(|ui| {
+            let label = if recording {
+                "Đang thu…"
+            } else {
+                "Thu 5 giây"
+            };
+            if primary_button(ui, label, !recording) {
+                self.start_voice_test();
+            }
+            if recording && text_button(ui, "Huỷ") {
+                if let Some(job) = &self.voice_test_job {
+                    job.cancel();
+                }
+                self.voice_test_status = "Đang huỷ…".into();
+            }
+            ui.add_space(14.0);
+            let raw_playing = self.voice_test_player.is_some() && self.voice_test_raw;
+            let clean_playing = self.voice_test_player.is_some() && !self.voice_test_raw;
+            if ghost_button(ui, if raw_playing { "Dừng Raw" } else { "Nghe Raw" }, has_take) {
+                if raw_playing {
+                    self.voice_test_player = None;
+                    self.voice_test_status = "Đã dừng nghe Raw".into();
                 } else {
-                    "Bắt đầu thu 5 giây"
-                };
-                if ui
-                    .add_enabled(!recording, egui::Button::new(label))
-                    .clicked()
-                {
-                    self.start_voice_test();
+                    self.voice_test_player = None;
+                    self.play_voice_test(true);
                 }
-                if recording && ui.button("Huỷ thu").clicked() {
-                    if let Some(job) = &self.voice_test_job {
-                        job.cancel();
-                    }
-                    self.voice_test_status = "Đang huỷ…".into();
-                }
-                let has_take = self.voice_test_take.is_some();
-                let raw_label = if self.voice_test_player.is_some() && self.voice_test_raw {
-                    "Dừng Raw"
+            }
+            if ghost_button(
+                ui,
+                if clean_playing {
+                    "Dừng bản sạch"
                 } else {
-                    "Nghe Raw"
-                };
-                let clean_label = if self.voice_test_player.is_some() && !self.voice_test_raw {
-                    "Dừng đã khử ồn"
+                    "Nghe bản sạch"
+                },
+                has_take,
+            ) {
+                if clean_playing {
+                    self.voice_test_player = None;
+                    self.voice_test_status = "Đã dừng nghe bản khử ồn".into();
                 } else {
-                    "Nghe đã khử ồn"
-                };
-                if ui
-                    .add_enabled(has_take, egui::Button::new(raw_label))
-                    .clicked()
-                {
-                    if self.voice_test_player.is_some() && self.voice_test_raw {
-                        self.voice_test_player = None;
-                        self.voice_test_status = "Đã dừng nghe Raw".into();
-                    } else {
-                        self.voice_test_player = None;
-                        self.play_voice_test(true);
-                    }
+                    self.voice_test_player = None;
+                    self.play_voice_test(false);
                 }
-                if ui
-                    .add_enabled(has_take, egui::Button::new(clean_label))
-                    .clicked()
-                {
-                    if self.voice_test_player.is_some() && !self.voice_test_raw {
-                        self.voice_test_player = None;
-                        self.voice_test_status = "Đã dừng nghe bản khử ồn".into();
-                    } else {
-                        self.voice_test_player = None;
-                        self.play_voice_test(false);
-                    }
-                }
-            });
-            ui.label(RichText::new(&self.voice_test_status).color(FG_DIM));
+            }
         });
+        ui.add_space(10.0);
+        ui.label(reg_text(&self.voice_test_status, 11.5).color(FG_MUTE));
     }
 }
 
-/// A soft, lifted card: border, rounded corners and a one-pixel top highlight.
-fn ui_card<R>(ui: &mut egui::Ui, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let shown = egui::Frame::none()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER))
-        .rounding(Rounding::same(14.0))
-        .inner_margin(egui::Margin::symmetric(16.0, 14.0))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            body(ui)
-        });
-    let rect = shown.response.rect;
-    ui.painter().line_segment(
-        [
-            rect.left_top() + egui::vec2(16.0, 0.5),
-            rect.right_top() + egui::vec2(-16.0, 0.5),
-        ],
-        Stroke::new(1.0_f32, Color32::from_white_alpha(18)),
-    );
-    shown.inner
+// ---------------------------------------------------------------------------
+// Bộ dựng hình dùng chung
+// ---------------------------------------------------------------------------
+
+/// Chữ nhấn mạnh — dùng cho tiêu đề mục và khoá trạng thái.
+fn semi_text(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text.into()).size(size).family(semibold_family())
 }
 
-/// Small uppercase section label with an accent bar, like a studio console.
-fn section_title(ui: &mut egui::Ui, text: &str, accent: Color32) {
+/// Chữ nội dung thường; mọi dòng phụ đều đi qua đây để giữ cùng nhịp.
+fn reg_text(text: impl Into<String>, size: f32) -> RichText {
+    RichText::new(text.into()).size(size)
+}
+
+fn window_button(ui: &mut egui::Ui, close: bool) -> bool {
+    let hint = if close { "Đóng xuống khay" } else { "Thu nhỏ" };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(38.0, 32.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
+    let hovered = response.hovered();
+    let accent = if close { RED } else { ACCENT };
+    if hovered || response.is_pointer_button_down_on() {
+        let amount = if response.is_pointer_button_down_on() { 0.30 } else { 0.17 };
+        ui.painter().rect_filled(rect, 7.0, mix(PANEL, accent, amount));
+    }
+    if response.has_focus() {
+        ui.painter().rect_stroke(rect.shrink(1.0), 7.0, Stroke::new(1.0_f32, ACCENT));
+    }
+    let ink = if hovered && close { mix(RED, FG, 0.5) } else { FG };
+    let stroke = Stroke::new(1.5_f32, ink);
+    let center = rect.center();
+    let line = |x1, y1, x2, y2| {
+        ui.painter().line_segment(
+            [center + egui::vec2(x1, y1), center + egui::vec2(x2, y2)],
+            stroke,
+        );
+    };
+    if close {
+        line(-4.0, -4.0, 4.0, 4.0);
+        line(-4.0, 4.0, 4.0, -4.0);
+    } else {
+        line(-5.0, 2.0, 5.0, 2.0);
+    }
+    response.on_hover_text(hint).clicked()
+}
+
+fn resize_window_edges(ctx: &egui::Context) {
+    use egui::{CursorIcon, ResizeDirection};
+
+    let Some(pointer) = ctx.input(|i| i.pointer.hover_pos()) else {
+        return;
+    };
+    let bounds = ctx.screen_rect();
+    if !bounds.contains(pointer) || ctx.is_using_pointer() {
+        return;
+    }
+    let edge = 6.0;
+    let horizontal = if pointer.x <= bounds.left() + edge {
+        -1
+    } else if pointer.x >= bounds.right() - edge {
+        1
+    } else {
+        0
+    };
+    let vertical = if pointer.y <= bounds.top() + edge {
+        -1
+    } else if pointer.y >= bounds.bottom() - edge {
+        1
+    } else {
+        0
+    };
+    let (direction, cursor) = match (horizontal, vertical) {
+        (-1, -1) => (ResizeDirection::NorthWest, CursorIcon::ResizeNorthWest),
+        (1, -1) => (ResizeDirection::NorthEast, CursorIcon::ResizeNorthEast),
+        (-1, 1) => (ResizeDirection::SouthWest, CursorIcon::ResizeSouthWest),
+        (1, 1) => (ResizeDirection::SouthEast, CursorIcon::ResizeSouthEast),
+        (-1, 0) => (ResizeDirection::West, CursorIcon::ResizeWest),
+        (1, 0) => (ResizeDirection::East, CursorIcon::ResizeEast),
+        (0, -1) => (ResizeDirection::North, CursorIcon::ResizeNorth),
+        (0, 1) => (ResizeDirection::South, CursorIcon::ResizeSouth),
+        _ => return,
+    };
+    ctx.set_cursor_icon(cursor);
+    if ctx.input(|i| i.pointer.button_pressed(egui::PointerButton::Primary)) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
+    }
+}
+
+/// Đường kẻ 1 px chạy hết chiều ngang — cấu trúc, không trang trí.
+fn rule(ui: &mut egui::Ui) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 1.0), egui::Sense::hover());
+    ui.painter().line_segment(
+        [rect.left_center(), rect.right_center()],
+        Stroke::new(1.0_f32, HAIR),
+    );
+}
+
+/// Trạng thái dạng chấm + chữ, không nền: màu là thông tin, không phải hộp.
+fn status_line(ui: &mut egui::Ui, label: &str, color: Color32) {
     ui.horizontal(|ui| {
-        let (rect, _) = ui.allocate_exact_size(egui::vec2(3.0, 14.0), egui::Sense::hover());
-        ui.painter().rect_filled(rect, 2.0, accent);
-        ui.add_space(3.0);
-        ui.label(RichText::new(text).size(11.5).strong().color(accent));
+        let (dot, _) = ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+        ui.painter().circle_filled(dot.center(), 3.5, color);
+        ui.label(reg_text(label, 11.5).color(color));
     });
 }
 
-/// Pill-shaped segmented tab.
-fn pill_tab(ui: &mut egui::Ui, selected: bool, label: &str) -> egui::Response {
-    let text = RichText::new(label).size(12.5).strong();
-    let button = egui::Button::new(if selected {
-        text.color(Color32::WHITE)
+/// Một tầng của đường tín hiệu: tên, giải thích, trạng thái.
+fn stage_row(ui: &mut egui::Ui, name: &str, detail: &str, active: bool) {
+    let width = ui.available_width();
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 44.0), egui::Sense::hover());
+    let p = ui.painter();
+
+    p.rect(
+        rect,
+        Rounding::same(8.0),
+        PANEL,
+        Stroke::new(1.0_f32, HAIR),
+    );
+
+    // Đoạn tín hiệu bên trái: đặc khi chạy, đứt khi tắt.
+    let color = if active { GREEN } else { FG_MUTE };
+    let x0 = rect.left() + 14.0;
+    let x1 = x0 + 22.0;
+    let y = rect.center().y;
+    if active {
+        p.line_segment(
+            [egui::pos2(x0, y), egui::pos2(x1, y)],
+            Stroke::new(2.0_f32, color),
+        );
     } else {
-        text.color(FG_DIM)
-    })
-    .fill(if selected {
-        ACCENT
-    } else {
-        Color32::TRANSPARENT
-    })
-    .stroke(if selected {
-        Stroke::new(0.0, Color32::TRANSPARENT)
-    } else {
-        Stroke::new(1.0_f32, BORDER)
-    })
-    .rounding(Rounding::same(9.0))
-    .min_size(egui::vec2(112.0, 30.0));
-    ui.add(button)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        let mut x = x0;
+        while x < x1 {
+            let end = (x + 4.0).min(x1);
+            p.line_segment(
+                [egui::pos2(x, y), egui::pos2(end, y)],
+                Stroke::new(1.5_f32, color),
+            );
+            x += 8.0;
+        }
+    }
+    p.circle_filled(egui::pos2(x1 + 5.0, y), 2.5, color);
+
+    p.text(
+        egui::pos2(rect.left() + 52.0, rect.center().y - 8.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        FontId::new(12.5, semibold_family()),
+        if active { FG } else { FG_DIM },
+    );
+    p.text(
+        egui::pos2(rect.left() + 52.0, rect.center().y + 9.0),
+        egui::Align2::LEFT_CENTER,
+        detail,
+        FontId::proportional(11.0),
+        FG_MUTE,
+    );
+    p.text(
+        egui::pos2(rect.right() - 14.0, rect.center().y),
+        egui::Align2::RIGHT_CENTER,
+        if active { "chạy" } else { "tắt" },
+        FontId::new(11.0, semibold_family()),
+        color,
+    );
 }
 
-/// The window's little brand mark: a green-to-cyan rounded tile.
-fn paint_mark(painter: &egui::Painter, rect: egui::Rect) {
-    let steps = 18;
-    for i in 0..steps {
-        let t = i as f32 / (steps - 1) as f32;
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-        let color = Color32::from_rgb(mix(0x22, 0x06), mix(0xc5, 0xb6), mix(0x5e, 0xd4));
-        let band = rect.height() / steps as f32;
-        let y0 = rect.top() + band * i as f32;
-        painter.rect_filled(
-            egui::Rect::from_min_max(
-                egui::pos2(rect.left(), y0 - 0.5),
-                egui::pos2(rect.right(), y0 + band + 0.5),
-            ),
-            Rounding::same(9.0),
-            color,
-        );
+fn page_tab(ui: &mut egui::Ui, selected: bool, label: &str, width: f32, page: Page) -> bool {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, 42.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, label));
+    let color = if selected { ACCENT } else if response.hovered() { FG } else { FG_DIM };
+    let fill = if selected { mix(PANEL, ACCENT_DEEP, 0.40) }
+        else if response.hovered() { PANEL_HI } else { PANEL };
+    let edge = if response.has_focus() { ACCENT } else if selected { ACCENT_DEEP } else { HAIR };
+    let painter = ui.painter();
+    painter.rect(rect, 9.0, fill, Stroke::new(1.0_f32, edge));
+    let title = painter.layout_no_wrap(label.to_owned(), FontId::new(13.5, semibold_family()), color);
+    let origin = rect.center() - egui::vec2(title.size().x * 0.5 + 5.0, 0.0);
+    let stroke = Stroke::new(1.8_f32, color);
+    if page == Page::Fan {
+        crate::fan::rotor(painter, origin, 10.0, color);
+    } else if page == Page::Audio {
+        for (idx, height) in [3.0, 6.0, 9.0, 5.0, 2.5].into_iter().enumerate() {
+            let x = idx as f32 * 3.5 - 7.0;
+            painter.line_segment([origin + egui::vec2(x, -height), origin + egui::vec2(x, height)], stroke);
+        }
+    } else {
+        let nodes = [origin + egui::vec2(-7.0, 4.0), origin + egui::vec2(0.0, -5.0), origin + egui::vec2(7.0, 4.0)];
+        for pair in nodes.windows(2) {
+            painter.line_segment([pair[0], pair[1]], stroke);
+        }
+        for node in nodes {
+            painter.circle(node, 2.7, fill, stroke);
+        }
     }
+    painter.galley(origin + egui::vec2(17.0, -title.size().y * 0.5), title, color);
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
+}
+
+/// Nút hành động bắt đầu/dừng: đặc, màu theo ý định.
+fn action_button(ui: &mut egui::Ui, label: &str, color: Color32) -> bool {
+    let ink = if color == RED {
+        Color32::from_rgb(0x22, 0x06, 0x08)
+    } else {
+        Color32::from_rgb(0x04, 0x14, 0x0e)
+    };
+    ui.add(
+        egui::Button::new(semi_text(label, 12.0).color(ink))
+            .fill(color)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(7.0))
+            .min_size(egui::vec2(118.0, 35.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+/// Nút chính trên nền tối: viền sáng, chữ màu accent.
+fn primary_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    let text = semi_text(label, 12.0).color(if enabled { ACCENT } else { FG_MUTE });
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(text)
+            .fill(PANEL_HI)
+            .stroke(Stroke::new(1.0_f32, if enabled { ACCENT_DEEP } else { HAIR }))
+            .rounding(Rounding::same(7.0))
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+/// Nút phụ: chỉ chữ, viền mờ.
+fn ghost_button(ui: &mut egui::Ui, label: &str, enabled: bool) -> bool {
+    ui.add_enabled(
+        enabled,
+        egui::Button::new(reg_text(label, 12.0).color(if enabled { FG } else { FG_MUTE }))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0_f32, if enabled { HAIR_HI } else { HAIR }))
+            .rounding(Rounding::same(7.0))
+            .min_size(egui::vec2(0.0, 30.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+/// Liên kết hành động trong dòng văn bản — gạch chân mảnh, không hộp.
+fn text_button(ui: &mut egui::Ui, label: &str) -> bool {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(12.0),
+        FG_DIM,
+    );
+    // +3: chừa chỗ cho nét cuối của chữ khỏi bị cắt khi nằm sát mép phải.
+    let (rect, resp) = ui.allocate_exact_size(
+        egui::vec2(galley.size().x + 3.0, 20.0),
+        egui::Sense::click(),
+    );
+    let color = if resp.hovered() || resp.has_focus() { ACCENT } else { FG_DIM };
+    ui.painter().galley(
+        egui::pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        color,
+    );
+    let y = rect.bottom() - 3.5;
+    ui.painter().line_segment(
+        [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
+        Stroke::new(
+            1.0_f32,
+            if resp.hovered() || resp.has_focus() {
+                ACCENT.gamma_multiply(0.7)
+            } else {
+                HAIR_HI
+            },
+        ),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// Nút thêm dòng mới: dấu + gọn trong khung nét đứt.
+fn add_button(ui: &mut egui::Ui, label: &str) -> bool {
+    ui.add(
+        egui::Button::new(reg_text(label, 12.0).color(FG_DIM))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0_f32, HAIR))
+            .rounding(Rounding::same(7.0))
+            .min_size(egui::vec2(0.0, 28.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+/// Nút "Xoá" nhỏ, chỉ chữ, đổi đỏ khi rê chuột.
+fn icon_button(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let resp = ui.add(
+        egui::Button::new(reg_text(label, 11.5).color(FG_MUTE))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::NONE)
+            .rounding(Rounding::same(6.0))
+            .min_size(egui::vec2(38.0, 26.0)),
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp
+}
+
+/// Ghi chú lỗi: vạch đỏ bên trái, không phải hộp đỏ.
+fn error_note(ui: &mut egui::Ui, text: &str) {
+    let resp = egui::Frame::none()
+        .fill(mix(PANEL, RED, 0.06))
+        .inner_margin(egui::Margin::symmetric(14.0, 10.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(reg_text(text, 12.0).color(mix(RED, FG, 0.55)));
+        })
+        .response;
+    let rect = resp.rect;
+    // Vạch đỏ nằm đúng chiều cao khối chữ, không phải cả vùng còn trống.
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(rect.left_top(), egui::vec2(2.0, rect.height())),
+        1.0,
+        RED,
+    );
+}
+
+/// Trộn hai màu theo tỉ lệ t (0 = a, 1 = b).
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let f = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
+}
+
+/// DBFS từ -60 đến 0 dB: vạch chia 6 dB, vùng đỏ chỉ khi sắp vỡ tiếng.
+fn db_meter(ui: &mut egui::Ui, label: &str, db: f32) {
+    const FLOOR: f32 = -60.0;
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [30.0, 18.0],
+            egui::Label::new(reg_text(label, 11.0).color(FG_DIM)),
+        );
+        let width = (ui.available_width() - 66.0).max(80.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 12.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(rect, Rounding::same(2.0), PANEL);
+
+        let ratio = ((db - FLOOR) / -FLOOR).clamp(0.0, 1.0);
+        if ratio > 0.0 {
+            let fill = egui::Rect::from_min_size(
+                rect.min,
+                egui::vec2(rect.width() * ratio, rect.height()),
+            );
+            let color = if db > -6.0 {
+                RED
+            } else if db > -18.0 {
+                AMBER
+            } else {
+                GREEN
+            };
+            p.rect_filled(fill, Rounding::same(2.0), color);
+        }
+        // Vạch chia mỗi 6 dB — đọc mức như mặt đồng hồ, không như thanh tiến trình.
+        for i in 1..10 {
+            let x = rect.left() + rect.width() * (i as f32 / 10.0);
+            p.line_segment(
+                [egui::pos2(x, rect.top()), egui::pos2(x, rect.top() + 3.0)],
+                Stroke::new(1.0_f32, mix(PANEL, FG_MUTE, 0.35)),
+            );
+        }
+        ui.add_sized(
+            [58.0, 18.0],
+            egui::Label::new(
+                RichText::new(format!("{db:.0} dB"))
+                    .size(11.0)
+                    .monospace()
+                    .color(FG_DIM),
+            ),
+        );
+    });
+}
+
+/// Dấu hiệu nhận diện: ô "nhãn" xanh tín hiệu với chữ T/P đục lỗ, như mặt máy.
+fn paint_mark(painter: &egui::Painter, rect: egui::Rect) {
+    painter.rect_filled(rect, Rounding::same(6.0), GREEN);
     painter.rect_stroke(
         rect,
-        Rounding::same(9.0),
-        Stroke::new(1.0_f32, Color32::from_white_alpha(40)),
+        Rounding::same(6.0),
+        Stroke::new(1.0_f32, mix(GREEN, Color32::WHITE, 0.25)),
     );
     painter.text(
-        rect.center() - egui::vec2(0.0, 1.0),
+        rect.center(),
         egui::Align2::CENTER_CENTER,
         "TP",
-        FontId::proportional(13.0),
-        Color32::from_rgb(4, 20, 10),
+        FontId::new(12.0, semibold_family()),
+        Color32::from_rgb(0x04, 0x14, 0x0e),
     );
 }
 
-/// Vertical wash from the top edge; painted behind the page content.
-fn paint_background(ui: &egui::Ui, dark: bool) {
-    let rect = ui.max_rect();
-    let top = if dark { BG_TOP } else { Color32::WHITE };
-    let steps = 48;
-    let span = rect.height() * 0.55;
-    for i in 0..steps {
-        let t = i as f32 / (steps - 1) as f32;
-        let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-        let color = Color32::from_rgb(
-            mix(top.r(), BG.r()),
-            mix(top.g(), BG.g()),
-            mix(top.b(), BG.b()),
-        );
-        let y0 = rect.top() + span * (i as f32 / steps as f32);
-        let y1 = rect.top() + span * ((i + 1) as f32 / steps as f32);
-        ui.painter().rect_filled(
-            egui::Rect::from_min_max(egui::pos2(rect.left(), y0), egui::pos2(rect.right(), y1)),
-            0.0,
-            color,
-        );
-    }
+/// Nền: một sắc phẳng, chỉ sáng nhẹ ở đỉnh để cửa sổ có chiều.
+fn paint_background(ui: &egui::Ui) {
+    let rect = ui.ctx().screen_rect();
+    ui.painter().rect_stroke(rect.shrink(0.5), 0.0, Stroke::new(1.0_f32, HAIR_HI));
 }
 
 fn audio_combo(
@@ -1565,29 +1949,35 @@ fn audio_combo(
     value: &mut String,
     devices: &[String],
 ) -> bool {
-    ui.label(RichText::new(label).color(FG_DIM));
-    let shown = if value.is_empty() {
-        "(không dùng)"
-    } else {
-        value.as_str()
-    };
     let mut changed = false;
-    egui::ComboBox::from_id_salt(id)
-        .width(300.0)
-        .selected_text(shown)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_value(value, String::new(), "(không dùng)")
-                .changed()
-            {
-                changed = true;
-            }
-            for device in devices {
-                if ui.selectable_value(value, device.clone(), device).changed() {
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [104.0, 28.0],
+            egui::Label::new(reg_text(label, 11.5).color(FG_DIM)),
+        );
+        let shown = if value.is_empty() {
+            "(không dùng)"
+        } else {
+            value.as_str()
+        };
+        let width = (ui.available_width() - 46.0).max(140.0);
+        egui::ComboBox::from_id_salt(id)
+            .width(width)
+            .selected_text(RichText::new(shown).size(12.0).color(FG))
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_value(value, String::new(), "(không dùng)")
+                    .changed()
+                {
                     changed = true;
                 }
-            }
-        });
+                for device in devices {
+                    if ui.selectable_value(value, device.clone(), device).changed() {
+                        changed = true;
+                    }
+                }
+            });
+    });
     changed
 }
 
@@ -1605,6 +1995,10 @@ impl eframe::App for App {
             }
         }
         self.handle_shell(ctx);
+        if self.exit_requested { return; }
+        if !self.hidden {
+            resize_window_edges(ctx);
+        }
         self.watch_engine();
         self.pump_jobs();
         // Tự bật engine ngay khi mở app (không cần bấm BẬT).
@@ -1655,103 +2049,337 @@ impl eframe::App for App {
             .frame(
                 egui::Frame::none()
                     .fill(BG)
-                    .inner_margin(egui::Margin::same(20.0)),
+                    .inner_margin(egui::Margin::symmetric(PAD, 16.0)),
             )
             .show(ctx, |ui| {
-                paint_background(ui, true);
+                paint_background(ui);
+                let panel_top = ui.cursor().top();
                 self.draw_header(ui);
-                ui.add_space(14.0);
-                let scroll_id = if self.audio_page {
-                    "page-audio"
-                } else {
-                    "page-dpi"
-                };
-                egui::ScrollArea::vertical()
+                ui.add_space(2.0);
+                let body_top = ui.cursor().top();
+                let scroll_id = match self.page { Page::Audio => "page-audio", Page::Fan => "page-fan", Page::Steam => "page-dpi" };
+                let mut scroller = egui::ScrollArea::vertical()
                     .id_salt(scroll_id)
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        if self.audio_page {
-                            self.draw_audio_page(ui);
-                        } else {
-                            self.draw_dpi_page(ui);
-                        }
+                    .scroll_bar_visibility(
+                        egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+                    );
+                // Hook kiểm thử: TRUONGPHAT_SCROLL=<px> ghim vị trí cuộn.
+                if let Some(off) = self.debug_scroll {
+                    scroller = scroller.vertical_scroll_offset(off);
+                }
+                let scroll_out = scroller.show(ui, |ui| {
+                        // Content column: keep lines short on wide windows.
+                        let width = ui.available_width().min(720.0);
+                        let slack = ((ui.available_width() - width) * 0.5).max(0.0);
+                        let mut body_h = 0.0_f32;
+                        ui.horizontal(|ui| {
+                            ui.add_space(slack);
+                            ui.vertical(|ui| {
+                                ui.set_width(width);
+                                let top = ui.min_rect().top();
+                                if self.page == Page::Fan {
+                                    self.fan.get_or_insert_with(crate::fan::FanDeck::start).show(ui);
+                                } else if self.page == Page::Audio {
+                                    self.draw_audio_page(ui);
+                                } else {
+                                    self.draw_dpi_page(ui);
+                                }
+                                // content_size của ScrollArea bị kẹp theo khung
+                                // nhìn; đo thẳng khối nội dung mới đúng.
+                                body_h = ui.min_rect().bottom() - top;
+                            });
+                        });
+                        body_h
                     });
+
+                // Cửa sổ tự cao theo nội dung: trang nào ngắn hơn thì không để
+                // lại khoảng trống, trang dài hơn thì nới ra cho khỏi phải cuộn.
+                // Chỉ tự đổi khi đổi trang, hoặc khi nội dung không còn vừa —
+                // không bao giờ tự thu nhỏ, để cửa sổ không giật khi dòng trạng
+                // thái xuất hiện rồi biến mất.
+                let body = scroll_out.inner;
+                // +34: lề trên/dưới của khung, khoảng đệm cuối trang và phần
+                // thanh cuộn chiếm chỗ khi nội dung vừa khít.
+                let needed = (body_top - panel_top) + body + 34.0;
+                let (win_size, screen_h) = ctx.input(|i| {
+                    let vp = i.viewport();
+                    let size = vp.inner_rect.map(|r| r.size()).unwrap_or_else(|| {
+                        egui::vec2(i.screen_rect().width(), i.screen_rect().height())
+                    });
+                    // screen_rect() là diện tích cửa sổ, không phải màn hình —
+                    // phải lấy monitor_size, nếu không giới hạn tự bóp nhỏ dần.
+                    let screen = vp
+                        .monitor_size
+                        .map(|m| m.y)
+                        .unwrap_or_else(|| i.screen_rect().height());
+                    (size, screen)
+                });
+                let max_h = (screen_h.max(600.0) - 48.0).min(1100.0);
+                let target = needed.clamp(520.0, max_h);
+                let want = self.fit_pending || target > win_size.y + 4.0;
+                if want && (target - win_size.y).abs() > 6.0 {
+                    self.fit_pending = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(egui::vec2(
+                        win_size.x, target,
+                    )));
+                } else if self.fit_pending {
+                    self.fit_pending = false;
+                }
             });
 
-        // hop thoai chi tiet
+        // Hộp thoại chi tiết: cùng mặt máy, chỉ khác lớp.
         if self.show_details {
-            let mut open = self.show_details;
-            egui::Window::new("Kiểm tra Steam")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_size([520.0, 380.0])
-                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-                .show(ctx, |ui| {
-                    egui::ScrollArea::vertical().show(ui, |ui| {
-                        ui.label(RichText::new(&self.details_text).size(11.0).color(FG));
-                    });
-                });
-            self.show_details = open;
+            self.draw_details(ctx);
         }
-
-        // vien cua so
-        let _ = CYAN;
     }
 }
 
-/// Cau hinh egui: theme toi, font he thong.
-pub fn setup(ctx: &egui::Context) {
-    // --- Font: egui mac dinh KHONG co dau tieng Viet (hien "B?t" thay vi
-    // "Bat"). Nap Segoe UI cua Windows de hien du dau. ---
-    // Nap font he thong de hien du dau tieng Viet.
-    // (egui mac dinh thieu dau -> "Bat" thanh "B?t".)
-    // Tat bang bien moi truong neu font gay su co tren may la.
-    if std::env::var("TRUONGPHAT_NO_VNFONT").ok().as_deref() != Some("1") {
-        load_vietnamese_font(ctx);
+impl App {
+    /// Báo cáo kiểm tra Steam: một lớp nổi, cùng nhịp với trang chính.
+    fn draw_details(&mut self, ctx: &egui::Context) {
+        // Chụp lại dữ liệu cần hiển thị để không giữ mượn `self` qua closure.
+        let snapshot = self.report.as_ref().map(|report| {
+            let fails: Vec<(String, State, String)> = report
+                .hard_fail()
+                .into_iter()
+                .map(|r| (r.domain.to_string(), r.state, r.detail.clone()))
+                .collect();
+            let groups: Vec<(&'static str, usize, usize)> = [
+                Group::Core,
+                Group::Community,
+                Group::Cdn,
+                Group::Optional,
+            ]
+            .into_iter()
+            .filter_map(|group| {
+                let rows: Vec<_> = report.rows.iter().filter(|r| r.group == group).collect();
+                if rows.is_empty() {
+                    return None;
+                }
+                let bad = rows.iter().filter(|r| r.state != State::Ok).count();
+                Some((group_label(group), rows.len() - bad, rows.len()))
+            })
+            .collect();
+            (
+                report.rows.len(),
+                report.elapsed.as_secs_f32(),
+                report.core_ok,
+                report.core_total,
+                fails,
+                groups,
+            )
+        });
+        let Some((total, seconds, core_ok, core_total, fails, groups)) = snapshot else {
+            self.show_details = false;
+            return;
+        };
+
+        let mut close = false;
+        egui::Window::new("details")
+            .title_bar(false)
+            .collapsible(false)
+            .resizable(true)
+            .default_size([560.0, 520.0])
+            .min_width(420.0)
+            .max_height(700.0)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
+            .frame(
+                egui::Frame::none()
+                    .fill(PANEL)
+                    .stroke(Stroke::new(1.0_f32, HAIR_HI))
+                    .rounding(Rounding::same(12.0))
+                    .inner_margin(egui::Margin::symmetric(20.0, 18.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: egui::vec2(0.0, 14.0),
+                        blur: 36.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(170),
+                    }),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(semi_text("Kiểm tra kết nối Steam", 14.5).color(FG));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if text_button(ui, "Đóng") {
+                            close = true;
+                        }
+                    });
+                });
+                ui.add_space(12.0);
+                rule(ui);
+                ui.add_space(14.0);
+
+                // Dòng đầu: kết luận, kèm thời gian đo.
+                let (verdict, color) = if fails.is_empty() {
+                    ("Tất cả tên miền lõi đều vào được", GREEN)
+                } else {
+                    ("Có tên miền không vào được", AMBER)
+                };
+                ui.horizontal(|ui| {
+                    status_line(ui, verdict, color);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            reg_text(
+                                format!(
+                                    "{total} tên miền · {seconds:.1} giây · lõi {core_ok}/{core_total}"
+                                ),
+                                11.0,
+                            )
+                            .color(FG_MUTE),
+                        );
+                    });
+                });
+
+                if !fails.is_empty() {
+                    ui.add_space(14.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(260.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for (domain, state, detail) in &fails {
+                                ui.add_space(2.0);
+                                ui.label(
+                                    reg_text(domain.clone(), 12.0)
+                                        .family(semibold_family())
+                                        .color(FG),
+                                );
+                                ui.label(
+                                    reg_text(
+                                        format!("{} — {}", state_label(*state), detail),
+                                        11.0,
+                                    )
+                                    .color(FG_DIM),
+                                );
+                                ui.add_space(7.0);
+                            }
+                        });
+
+                    if fails.iter().any(|(_, state, _)| *state == State::DnsPoisoned) {
+                        ui.add_space(12.0);
+                        error_note(
+                            ui,
+                            "Nhà mạng trả 127.0.0.1 cho các tên miền này. \
+                             Bấm TẮT rồi BẬT lại để đổi tuyến.",
+                        );
+                    }
+                }
+
+                ui.add_space(16.0);
+                rule(ui);
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    for (label, ok, count) in &groups {
+                        let good = ok == count;
+                        ui.vertical(|ui| {
+                            ui.label(reg_text(*label, 10.5).color(FG_MUTE));
+                            ui.label(
+                                reg_text(format!("{ok}/{count}"), 13.0)
+                                    .family(semibold_family())
+                                    .color(if good { FG } else { AMBER }),
+                            );
+                        });
+                        ui.add_space(26.0);
+                    }
+                });
+                ui.add_space(4.0);
+            });
+
+        if close {
+            self.show_details = false;
+        }
     }
+}
+
+/// Nhãn tiếng Việt cho trạng thái một tên miền.
+fn state_label(state: State) -> &'static str {
+    match state {
+        State::Ok => "vào được",
+        State::DnsPoisoned => "DNS bị đổi hướng",
+        State::NoDns => "không phân giải được",
+        State::NoDnsApex => "apex không có A record",
+        State::TlsFail => "TCP/TLS bị chặn",
+    }
+}
+
+/// Nhãn ngắn cho từng nhóm tên miền.
+fn group_label(group: Group) -> &'static str {
+    match group {
+        Group::Core => "Lõi",
+        Group::Community => "Cộng đồng",
+        Group::Cdn => "CDN",
+        Group::Optional => "Phụ",
+    }
+}
+
+/// Cau hinh egui: theme toi, font Be Vietnam Pro nhung san trong EXE.
+pub fn setup(ctx: &egui::Context) {
+    load_fonts(ctx);
 
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG;
-    visuals.window_fill = CARD;
-    visuals.window_rounding = Rounding::same(12.0);
-    visuals.menu_rounding = Rounding::same(10.0);
-    visuals.extreme_bg_color = Color32::from_rgb(0x0a, 0x0e, 0x15);
-    visuals.faint_bg_color = CARD_HI;
+    visuals.window_fill = PANEL;
+    visuals.window_rounding = Rounding::same(10.0);
+    visuals.menu_rounding = Rounding::same(8.0);
+    visuals.extreme_bg_color = Color32::from_rgb(0x07, 0x0b, 0x0c);
+    visuals.faint_bg_color = PANEL_HI;
     visuals.override_text_color = Some(FG);
     visuals.hyperlink_color = ACCENT;
-    visuals.selection.bg_fill = ACCENT.gamma_multiply(0.45);
+    visuals.selection.bg_fill = ACCENT_DEEP.gamma_multiply(0.55);
     visuals.selection.stroke = Stroke::new(1.5_f32, ACCENT);
-    visuals.widgets.noninteractive.bg_fill = CARD;
-    visuals.widgets.noninteractive.weak_bg_fill = CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, FG);
-    visuals.widgets.noninteractive.rounding = Rounding::same(8.0);
-    visuals.widgets.inactive.bg_fill = CARD_HI;
-    visuals.widgets.inactive.weak_bg_fill = CARD_HI;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, FG);
-    visuals.widgets.inactive.rounding = Rounding::same(8.0);
-    visuals.widgets.inactive.expansion = 0.0;
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x26, 0x31, 0x45);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x26, 0x31, 0x45);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT.gamma_multiply(0.6));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
-    visuals.widgets.hovered.rounding = Rounding::same(8.0);
-    visuals.widgets.hovered.expansion = 0.0;
-    visuals.widgets.active.bg_fill = ACCENT.gamma_multiply(0.55);
-    visuals.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.55);
+
+    // Không viền sáng bao quanh widget: cấu trúc của app là đường kẻ 1 px.
+    for (state, fill, stroke, fg) in [
+        (
+            &mut visuals.widgets.noninteractive,
+            PANEL,
+            HAIR,
+            FG,
+        ),
+        (
+            &mut visuals.widgets.inactive,
+            PANEL_HI,
+            HAIR,
+            FG,
+        ),
+        (
+            &mut visuals.widgets.hovered,
+            mix(PANEL_HI, HAIR_HI, 0.5),
+            HAIR_HI,
+            FG,
+        ),
+    ] {
+        state.bg_fill = fill;
+        state.weak_bg_fill = fill;
+        state.bg_stroke = Stroke::new(1.0_f32, stroke);
+        state.fg_stroke = Stroke::new(1.0_f32, fg);
+        state.rounding = Rounding::same(7.0);
+        state.expansion = 0.0;
+    }
+    visuals.widgets.active.bg_fill = ACCENT_DEEP.gamma_multiply(0.5);
+    visuals.widgets.active.weak_bg_fill = ACCENT_DEEP.gamma_multiply(0.5);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-    visuals.widgets.active.rounding = Rounding::same(8.0);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.rounding = Rounding::same(7.0);
     visuals.widgets.active.expansion = 0.0;
-    visuals.widgets.open.bg_fill = CARD_HI;
-    visuals.widgets.open.weak_bg_fill = CARD_HI;
-    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-    visuals.widgets.open.rounding = Rounding::same(8.0);
+    visuals.widgets.open.bg_fill = PANEL_HI;
+    visuals.widgets.open.weak_bg_fill = PANEL_HI;
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, HAIR_HI);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, FG);
+    visuals.widgets.open.rounding = Rounding::same(7.0);
+
+    // Tay nắm thanh cuộn lấy màu từ widgets.*.bg_fill (khi foreground_color
+    // tắt) — mặc định là trắng sáng, đặt cạnh nền mực sẽ thành một vệt chói.
+    visuals.widgets.inactive.bg_fill = HAIR_HI;
+    visuals.widgets.hovered.bg_fill = FG_MUTE;
+    visuals.widgets.inactive.weak_bg_fill = PANEL_HI;
+    visuals.widgets.hovered.weak_bg_fill = HAIR_HI;
+    // Rãnh thanh cuộn đè lên nền trang, để cùng màu nền cho liền mạch.
+    visuals.extreme_bg_color = BG;
+
     visuals.popup_shadow = egui::epaint::Shadow {
-        offset: egui::vec2(0.0, 6.0),
-        blur: 20.0,
+        offset: egui::vec2(0.0, 8.0),
+        blur: 24.0,
         spread: 0.0,
         color: Color32::from_black_alpha(150),
     };
@@ -1760,30 +2388,77 @@ pub fn setup(ctx: &egui::Context) {
 
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 7.0);
-    style.spacing.button_padding = egui::vec2(12.0, 6.0);
-    style.spacing.interact_size.y = 24.0;
+    style.spacing.button_padding = egui::vec2(13.0, 6.0);
+    style.spacing.interact_size.y = 26.0;
     style.spacing.combo_width = 300.0;
-    style.spacing.slider_width = 220.0;
+    style.spacing.scroll.bar_width = 6.0;
+    // Cửa sổ tự cao theo nội dung nên phần lớn lúc không cần cuộn; thanh cuộn
+    // để dạng nổi, chỉ hiện khi nội dung thật sự dài hơn khung.
+    style.spacing.scroll.floating = true;
+    // solid() bật foreground_color, khiến tay nắm lấy fg_stroke (gần trắng).
+    // Tắt để nó dùng bg_fill — sắc đường kẻ, đủ thấy mà không chói.
+    style.spacing.scroll.foreground_color = false;
     style
         .text_styles
-        .insert(egui::TextStyle::Heading, FontId::proportional(20.0));
+        .insert(egui::TextStyle::Heading, FontId::new(19.0, semibold_family()));
     style
         .text_styles
-        .insert(egui::TextStyle::Body, FontId::proportional(13.0));
+        .insert(egui::TextStyle::Body, FontId::proportional(12.5));
     style
         .text_styles
-        .insert(egui::TextStyle::Button, FontId::proportional(13.0));
+        .insert(egui::TextStyle::Button, FontId::proportional(12.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, FontId::proportional(11.0));
     ctx.set_style(style);
 }
 
-/// Icon cua so: chu TP tren nen gradient xanh (giong ban Python).
+/// Họ chữ đậm vừa, dùng cho tiêu đề và nhãn.
+fn semibold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("semibold".into())
+}
+
+/// Nhung font vao EXE de khong phu thuoc may nguoi dung.
+///
+/// Be Vietnam Pro duoc thiet ke rieng cho tieng Viet: du dau, dau mu cao
+/// (ế, ộ, ữ) khong bi chen len dong tren, va chu so cung chieu cao.
+fn load_fonts(ctx: &egui::Context) {
+    use egui::{FontData, FontDefinitions, FontFamily};
+
+    let mut fonts = FontDefinitions::default();
+
+    fonts.font_data.insert(
+        "vn".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/BeVietnamPro-Regular.ttf")),
+    );
+    fonts.font_data.insert(
+        "vn-semibold".to_owned(),
+        FontData::from_static(include_bytes!("../assets/fonts/BeVietnamPro-SemiBold.ttf")),
+    );
+
+    let proportional = fonts.families.entry(FontFamily::Proportional).or_default();
+    proportional.insert(0, "vn".to_owned());
+
+    let monospace = fonts.families.entry(FontFamily::Monospace).or_default();
+    monospace.push("vn".to_owned());
+
+    fonts.families.insert(
+        semibold_family(),
+        vec!["vn-semibold".to_owned(), "vn".to_owned()],
+    );
+
+    ctx.set_fonts(fonts);
+}
+
+/// Icon cua so: nhan "TP" tren o xanh tin hieu, giong nhan trong app.
 pub fn window_icon() -> egui::IconData {
     let size = 64usize;
     let mut rgba = vec![0u8; size * size * 4];
+    let (br, bg_, bb) = (GREEN.r(), GREEN.g(), GREEN.b());
     for y in 0..size {
         for x in 0..size {
             let i = (y * size + x) * 4;
-            // bo goc
+            // bo goc 12 px
             let dx = if x < 12 {
                 12 - x
             } else if x > size - 13 {
@@ -1802,19 +2477,14 @@ pub fn window_icon() -> egui::IconData {
                 rgba[i + 3] = 0;
                 continue;
             }
-            // gradient xanh la -> xanh ngoc
-            let t = (x + y) as f32 / (2.0 * size as f32);
-            let r = (0x22 as f32 * (1.0 - t) + 0x06 as f32 * t) as u8;
-            let g = (0xc5 as f32 * (1.0 - t) + 0xb6 as f32 * t) as u8;
-            let b = (0x5e as f32 * (1.0 - t) + 0xd4 as f32 * t) as u8;
-            rgba[i] = r;
-            rgba[i + 1] = g;
-            rgba[i + 2] = b;
+            rgba[i] = br;
+            rgba[i + 1] = bg_;
+            rgba[i + 2] = bb;
             rgba[i + 3] = 255;
         }
     }
-    // ve chu TP don gian bang cac khoi chu nhat
-    let ink = [4u8, 20, 10, 255];
+    // chu TP bang cac khoi chu nhat, mau muc
+    let ink = [4u8, 20, 14, 255];
     let put = |rgba: &mut Vec<u8>, x: usize, y: usize| {
         if x < size && y < size {
             let i = (y * size + x) * 4;
@@ -1858,47 +2528,6 @@ pub fn window_icon() -> egui::IconData {
         rgba,
         width: size as u32,
         height: size as u32,
-    }
-}
-
-/// Nap font he thong Windows de hien du dau tieng Viet.
-///
-/// Font mac dinh cua egui (Ubuntu-Light / Hack) chi phu Latin co ban, nen
-/// cac ky tu nhu a, a, e, o, u co dau bi thay bang o vuong hoac mat dau.
-fn load_vietnamese_font(ctx: &egui::Context) {
-    use egui::{FontData, FontDefinitions, FontFamily};
-
-    // Thu lan luot cac font Windows co day du dau tieng Viet
-    let candidates = [
-        "C:/Windows/Fonts/segoeui.ttf",
-        "C:/Windows/Fonts/arial.ttf",
-        "C:/Windows/Fonts/tahoma.ttf",
-    ];
-
-    let mut fonts = FontDefinitions::default();
-    let mut loaded = false;
-    for path in candidates {
-        if let Ok(bytes) = std::fs::read(path) {
-            fonts
-                .font_data
-                .insert("vn".to_owned(), FontData::from_owned(bytes));
-            // dat len dau de duoc uu tien
-            fonts
-                .families
-                .entry(FontFamily::Proportional)
-                .or_default()
-                .insert(0, "vn".to_owned());
-            fonts
-                .families
-                .entry(FontFamily::Monospace)
-                .or_default()
-                .push("vn".to_owned());
-            loaded = true;
-            break;
-        }
-    }
-    if loaded {
-        ctx.set_fonts(fonts);
     }
 }
 

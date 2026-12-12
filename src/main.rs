@@ -7,6 +7,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod fan;
 mod audio;
 mod audio_speaker;
 mod autostart;
@@ -209,13 +210,11 @@ fn run() -> Result<(), String> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([780.0, 720.0])
-            .with_min_inner_size([700.0, 620.0])
+            // Trang gỡ chặn DPI cao ~660; app tự nới ra khi mở trang Âm thanh.
+            .with_inner_size([760.0, 660.0])
+            .with_min_inner_size([640.0, 560.0])
             .with_resizable(true)
-            // Thanh tiêu đề chuẩn Windows: [–][X]; không có nút phóng to vì
-            // app không cần. Cả – và X đều đưa cửa sổ xuống khay, không thoát.
-            .with_minimize_button(true)
-            .with_maximize_button(false)
+            .with_decorations(false)
             .with_transparent(false)
             .with_taskbar(false) // app nền: chỉ icon khay, không nút taskbar
             .with_title("TRUONGPHATDPI")

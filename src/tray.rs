@@ -141,6 +141,12 @@ extern "system" {
     fn PostMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> i32;
     fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
     fn IsWindowVisible(h: Hwnd) -> i32;
+    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+    fn GetProcAddress(
+        m: *mut std::ffi::c_void,
+        name: *const std::os::raw::c_char,
+    ) -> *mut std::ffi::c_void;
+    fn FreeLibrary(m: *mut std::ffi::c_void) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -255,7 +261,38 @@ pub fn make_tool_window() {
         // Style nay chi co hieu luc sau mot chu ky hide/show.
         ShowWindow(h, SW_HIDE);
         ShowWindow(h, SW_SHOW);
+        dark_title_bar(h);
         crate::elevate::log("tray: da bo nut taskbar (WS_EX_TOOLWINDOW)");
+    }
+}
+
+/// Thanh tiêu đề tối cho khớp mặt máy — Windows mặc định vẽ thanh sáng,
+/// đặt cạnh nền app tối sẽ thành một dải trắng rất lệch.
+fn dark_title_bar(h: Hwnd) {
+    unsafe {
+        let dwm = LoadLibraryW(wide("dwmapi.dll").as_ptr());
+        if dwm.is_null() {
+            return;
+        }
+        let proc = GetProcAddress(
+            dwm,
+            b"DwmSetWindowAttribute\0".as_ptr() as *const std::os::raw::c_char,
+        );
+        if proc.is_null() {
+            FreeLibrary(dwm);
+            return;
+        }
+        let set: extern "system" fn(Hwnd, u32, *const core::ffi::c_void, u32) -> i32 =
+            std::mem::transmute(proc);
+        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+        const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
+        let on: i32 = 1;
+        let ptr = &on as *const i32 as *const core::ffi::c_void;
+        // Build 1809 dùng 19, từ build 18985 dùng 20 — gọi cả hai, cái sai trả lỗi.
+        if set(h, DWMWA_USE_IMMERSIVE_DARK_MODE, ptr, 4) != 0 {
+            set(h, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ptr, 4);
+        }
+        FreeLibrary(dwm);
     }
 }
 

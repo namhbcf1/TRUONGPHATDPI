@@ -1,5 +1,6 @@
 # Build artifacts
 target/
+target-ui/
 _dl/
 out/
 *.pdb
