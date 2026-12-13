@@ -4,7 +4,6 @@
 //!   - doc cong/địa chỉ nguồn-đích (de biet goi DNS/QUIC/TLS nao)
 //!   - đảo chiều gói (tra loi DNS ve ung dung)
 //!   - thay payload UDP (gan ket qua DNS)
-//!   - tach payload TCP thanh 2 goi (ne DPI doc SNI)
 
 pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
@@ -12,7 +11,6 @@ pub const PROTO_UDP: u8 = 17;
 #[derive(Clone, Debug)]
 pub struct PacketInfo {
     pub is_v6: bool,
-    pub ip_offset: usize,
     pub ip_header_len: usize,
     pub payload_offset: usize,
     pub payload_len: usize,
@@ -106,7 +104,6 @@ pub fn parse(pkt: &[u8]) -> Option<PacketInfo> {
 
     Some(PacketInfo {
         is_v6,
-        ip_offset: 0,
         ip_header_len,
         payload_offset: header_end,
         payload_len: pkt.len() - header_end,
@@ -223,58 +220,6 @@ pub fn set_udp_payload(pkt: &mut Vec<u8>, payload: &[u8]) -> bool {
     true
 }
 
-/// Tach payload TCP thanh 2 goi: (goi dau, goi sau).
-///
-/// Goi sau co seq tang them `cut`, va cung duong di. DPI doc ClientHello
-/// khong ghep lai duoc -> khong thay SNI.
-pub fn tcp_split(pkt: &[u8], cut: usize) -> Option<(Vec<u8>, Vec<u8>)> {
-    let info = parse(pkt)?;
-    if info.proto != PROTO_TCP {
-        return None;
-    }
-    if info.payload_len <= cut + 1 || cut == 0 {
-        return None;
-    }
-
-    // --- goi 1: giu phan dau ---
-    let mut p1 = pkt[..info.payload_offset + cut].to_vec();
-    fix_ip_len(&mut p1, &info);
-
-    // --- goi 2: phan con lai, seq += cut ---
-    let mut p2 = pkt[..info.payload_offset].to_vec();
-    p2.extend_from_slice(&pkt[info.payload_offset + cut..]);
-    fix_ip_len(&mut p2, &info);
-
-    let tcp_off = info.payload_offset - 20;
-    let seq = u32::from_be_bytes([
-        p2[tcp_off + 4],
-        p2[tcp_off + 5],
-        p2[tcp_off + 6],
-        p2[tcp_off + 7],
-    ]);
-    let new_seq = seq.wrapping_add(cut as u32);
-    p2[tcp_off + 4..tcp_off + 8].copy_from_slice(&new_seq.to_be_bytes());
-
-    Some((p1, p2))
-}
-
-fn fix_ip_len(pkt: &mut [u8], info: &PacketInfo) {
-    if pkt.is_empty() {
-        return;
-    }
-    if (pkt[0] >> 4) == 4 {
-        if pkt.len() >= 4 {
-            put_be16(pkt, 2, pkt.len() as u16);
-        }
-    } else {
-        if pkt.len() >= 6 {
-            let plen = pkt.len().saturating_sub(40) as u16;
-            put_be16(pkt, 4, plen);
-        }
-    }
-    let _ = info;
-}
-
 // ---------------------------------------------------------------------------
 // DNS wire format
 // ---------------------------------------------------------------------------
@@ -355,80 +300,4 @@ pub fn is_local_name(name: &str) -> bool {
         return true;
     }
     LOCAL.iter().any(|s| name.ends_with(s))
-}
-
-/// Ban tra loi DNS nay co bi ISP dau doc khong (A record = 127.0.0.1 / 0.0.0.0)?
-///
-/// DAY LA HAM QUYET DINH CUA CA THIET KE:
-///     Ta KHONG bat moi truy van DNS de tra loi bang DoH nua (cham, de timeout).
-///     Thay vao do: de truy van di binh thuong (ISP tra loi trong ~5 ms), roi
-///     xem ban tra loi. Chi khi thay 127.0.0.1 moi hoi DoH va sua lai.
-///
-///     Nho vay ten mien binh thuong (google, facebook...) khong bi them do tre
-///     nao ca, va khong con loi NoDns hang loat.
-pub fn dns_response_is_poisoned(wire: &[u8]) -> bool {
-    if wire.len() < 12 {
-        return false;
-    }
-    let flags = u16::from_be_bytes([wire[2], wire[3]]);
-    if flags & 0x8000 == 0 {
-        return false; // khong phai ban tra loi
-    }
-    let ancount = u16::from_be_bytes([wire[6], wire[7]]) as usize;
-    if ancount == 0 {
-        return false;
-    }
-
-    // bo qua phan QUESTION
-    let mut pos = 12usize;
-    loop {
-        if pos >= wire.len() {
-            return false;
-        }
-        let b = wire[pos];
-        if b == 0 {
-            pos += 1;
-            break;
-        }
-        if b & 0xC0 == 0xC0 {
-            pos += 2;
-            break;
-        }
-        pos += b as usize + 1;
-    }
-    // qtype + qclass
-    if pos + 4 > wire.len() {
-        return false;
-    }
-    pos += 4;
-
-    // duyet cac ANSWER
-    for _ in 0..ancount {
-        if pos >= wire.len() {
-            return false;
-        }
-        // ten (co the la con tro nen)
-        if wire[pos] & 0xC0 == 0xC0 {
-            pos += 2;
-        } else {
-            while pos < wire.len() && wire[pos] != 0 {
-                pos += wire[pos] as usize + 1;
-            }
-            pos += 1;
-        }
-        if pos + 10 > wire.len() {
-            return false;
-        }
-        let rtype = u16::from_be_bytes([wire[pos], wire[pos + 1]]);
-        let rdlen = u16::from_be_bytes([wire[pos + 8], wire[pos + 9]]) as usize;
-        pos += 10;
-        if rtype == 1 && rdlen == 4 && pos + 4 <= wire.len() {
-            let a = [wire[pos], wire[pos + 1], wire[pos + 2], wire[pos + 3]];
-            if a[0] == 127 || a == [0, 0, 0, 0] {
-                return true;
-            }
-        }
-        pos += rdlen;
-    }
-    false
 }

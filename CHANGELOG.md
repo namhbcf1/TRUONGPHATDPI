@@ -4,6 +4,12 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.4] — 2026-12-13
+
+- Thêm bộ cài VB-CABLE tiêu chuẩn để đưa tiếng mic đã lọc vào TikTok LIVE Studio.
+- Thêm nút chọn CABLE Input làm đích và chặn vòng lặp với CABLE Output.
+- Dọn mã và tài nguyên không còn dùng.
+
 ## [1.1.2] — 2026-12-11
 
 ### Giao diện

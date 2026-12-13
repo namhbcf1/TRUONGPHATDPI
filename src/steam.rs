@@ -29,14 +29,6 @@ pub fn is_running() -> bool {
     }
 }
 
-fn kill_image(image: &str) {
-    let mut cmd = Command::new("taskkill");
-    cmd.args(["/F", "/IM", image, "/T"]);
-    #[cfg(windows)]
-    cmd.creation_flags(CREATE_NO_WINDOW);
-    let _ = cmd.output();
-}
-
 pub fn find_steam() -> Option<PathBuf> {
     for p in [
         r"C:\Program Files (x86)\Steam\steam.exe",

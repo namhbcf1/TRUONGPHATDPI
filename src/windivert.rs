@@ -33,26 +33,6 @@ impl Default for Address {
     }
 }
 
-impl Address {
-    #[inline]
-    pub fn layer(&self) -> u8 {
-        (self.flags & 0xFF) as u8
-    }
-    #[inline]
-    pub fn outbound(&self) -> bool {
-        (self.flags >> 17) & 1 == 1
-    }
-    #[inline]
-    pub fn ipv6(&self) -> bool {
-        (self.flags >> 20) & 1 == 1
-    }
-    /// IfIdx (union Network)
-    #[inline]
-    pub fn if_idx(&self) -> u32 {
-        u32::from_ne_bytes([self.data[0], self.data[1], self.data[2], self.data[3]])
-    }
-}
-
 // Cac kieu con tro ham (WinAPI __stdcall tren x64 = dung ABI C)
 type FnOpen = unsafe extern "C" fn(*const c_char, i32, i16, u64) -> *mut c_void;
 type FnRecv = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut u32, *mut Address) -> i32;
@@ -60,7 +40,6 @@ type FnSend = unsafe extern "C" fn(*mut c_void, *const c_void, u32, *mut u32, *c
 type FnClose = unsafe extern "C" fn(*mut c_void) -> i32;
 type FnShutdown = unsafe extern "C" fn(*mut c_void, i32) -> i32;
 type FnCalcChecksums = unsafe extern "C" fn(*mut c_void, u32, *const Address, u64) -> u32;
-type FnGetParam = unsafe extern "C" fn(*mut c_void, i32, *mut u64) -> i32;
 type FnSetParam = unsafe extern "C" fn(*mut c_void, i32, u64) -> i32;
 
 pub const PARAM_QUEUE_LENGTH: i32 = 0;
@@ -92,9 +71,7 @@ pub struct WinDivertLib {
     pub close: FnClose,
     pub shutdown: FnShutdown,
     pub calc_checksums: Option<FnCalcChecksums>,
-    pub get_param: Option<FnGetParam>,
     pub set_param: Option<FnSetParam>,
-    pub dll_path: PathBuf,
 }
 
 // An toan de gui giua cac thread: handle DLL chi doc, cac ham la stateless.
@@ -140,7 +117,6 @@ impl WinDivertLib {
             let shutdown: FnShutdown = sym!("WinDivertShutdown");
 
             let cc = opt(handle, "WinDivertHelperCalcChecksums");
-            let gp = opt(handle, "WinDivertGetParam");
             let sp = opt(handle, "WinDivertSetParam");
 
             Ok(Self {
@@ -151,9 +127,7 @@ impl WinDivertLib {
                 close,
                 shutdown,
                 calc_checksums: if cc.is_null() { None } else { Some(std::mem::transmute(cc)) },
-                get_param: if gp.is_null() { None } else { Some(std::mem::transmute(gp)) },
                 set_param: if sp.is_null() { None } else { Some(std::mem::transmute(sp)) },
-                dll_path: dll,
             })
         }
     }

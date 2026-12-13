@@ -1012,6 +1012,12 @@ impl App {
             self.audio_error = "Chọn ít nhất một cổng mic đích.".into();
             return;
         }
+        if crate::cable::source(&self.audio_settings.microphone)
+            && destinations.iter().any(|d| crate::cable::destination(d))
+        {
+            self.audio_error = "Chọn mic thật làm nguồn để tránh vòng lặp VB-CABLE.".into();
+            return;
+        }
         if (self.speaker_splitter.is_some() || self.speaker_start_rx.is_some())
             && destinations.iter().any(|name| {
                 name == &self.audio_settings.speaker_source
@@ -1249,6 +1255,42 @@ impl App {
         rule(ui);
         ui.add_space(14.0);
         ui.label(semi_text("Micro", 17.0).color(FG));
+        let cable = self.audio_outputs.iter().find(|d| crate::cable::destination(d));
+        let capture = self.audio_inputs.iter().any(|d| crate::cable::source(d));
+        ui.horizontal_wrapped(|ui| {
+            if let (Some(dest), true) = (cable, capture) {
+                if ui.button("Xuất mic sang TikTok").on_hover_text("Thay các mic đích bằng CABLE Input").clicked() {
+                    let mic = &mut self.audio_settings.microphone;
+                    if mic.is_empty() || crate::cable::source(mic) {
+                        *mic = self.audio_inputs.iter().find(|d| !crate::cable::source(d))
+                            .cloned().unwrap_or_default();
+                    }
+                    self.audio_settings.mic_outputs = vec![dest.clone()];
+                    self.audio_scope = AudioScope::Mic;
+                    self.audio_error.clear();
+                    self.audio_status.clear();
+                    config_changed = true;
+                }
+                ui.label("Chọn mic thật → Bắt đầu mic. Trong LIVE Studio chọn CABLE Output.");
+            } else if cable.is_some() || capture {
+                ui.label("VB-CABLE thiếu một đầu. Bật cả CABLE Input và CABLE Output rồi làm mới thiết bị.");
+            } else {
+                if ui.button("Cài VB-CABLE").clicked() {
+                    self.audio_scope = AudioScope::Mic;
+                    self.audio_error.clear();
+                    self.audio_status.clear();
+                    match crate::cable::install() {
+                        Ok(()) => self.audio_status = "Chọn Install Driver, khởi động lại Windows rồi mở lại app.".into(),
+                        Err(e) => self.audio_error = e.to_string(),
+                    }
+                }
+                ui.label("Mic ảo cho TikTok LIVE Studio");
+            }
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to("VB-CABLE của VB-Audio · www.vb-cable.com", "https://www.vb-cable.com/");
+            ui.small("Donationware · Mọi đóng góp đều được hoan nghênh.");
+        });
         ui.add_space(2.0);
         ui.label(
             reg_text(

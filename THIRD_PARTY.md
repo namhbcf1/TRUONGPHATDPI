@@ -15,6 +15,12 @@ Repo này phát hành theo **MIT** (xem `LICENSE`). Các thành phần đi kèm:
 
 DeepFilterNet license texts được giữ trong `licenses/deepfilternet/`. Các dependency có license riêng đi kèm trong Cargo registry và được tổng hợp bởi metadata Cargo.
 
+## VB-CABLE
+
+Ứng dụng nhúng nguyên [gói chuẩn Pack46](https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip) của [VB-Audio](https://www.vb-cable.com/). VB-CABLE là donationware, mọi đóng góp đều được hoan nghênh. Xem [điều khoản phân phối và cấp phép chuyên nghiệp](https://vb-audio.com/Services/licensing.htm) trước khi triển khai cho tổ chức.
+
+SHA-256 của ZIP là `bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90`.
+
 ## Ghi chú về LGPL (WinDivert)
 
 WinDivert được **đóng gói động**: EXE gọi `WinDivert.dll` qua `LoadLibraryW`

@@ -12,7 +12,6 @@
 //! hai handle voi filter khong giao nhau thi moi goi chi vao dung mot hang
 //! doi. Do la ly do ta tach DNS (udp/53) khoi TLS (tcp/443).
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -197,17 +196,5 @@ impl Supervisor {
 impl Drop for Supervisor {
     fn drop(&mut self) {
         self.stop();
-    }
-}
-
-/// Ghi log chan doan ra file de nguoi dung gui kem khi bao loi.
-pub fn append_log(msg: &str) {
-    let _ = std::fs::create_dir_all(work_dir());
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(work_dir().join("app.log"))
-    {
-        let _ = writeln!(f, "{msg}");
     }
 }

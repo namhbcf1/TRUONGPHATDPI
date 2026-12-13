@@ -55,7 +55,7 @@ ISP chặn **hai lớp riêng biệt**:
 SonicDPI (dùng lại, MIT/Apache-2.0) chỉ làm TLS/QUIC, **không có DoH** — nên
 phần DNS t viết riêng.
 
-## Âm thanh (v1.1.1)
+## Âm thanh
 
 - **Mic:** chọn mic nguồn, thêm/xoá tối đa 8 cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
 - Thu thử mic trong **5 giây**, nghe A/B **Raw** và **Đã khử ồn**; bản thử chỉ giữ trong RAM, không ghi file.
@@ -64,6 +64,15 @@ phần DNS t viết riêng.
 - Hai nhánh có nút **Bắt đầu/Dừng** riêng, không tự đổi mic mặc định Windows và không tự chạy audio lúc mở app.
 - Audio chạy độc lập với phiên WinDivert/DoH: bật hoặc dừng audio không làm tắt phiên DPI.
 - Cấu hình audio được lưu riêng trong `%LOCALAPPDATA%\TRUONGPHATTOOL\audio.json`.
+
+### Mic đã lọc cho TikTok LIVE Studio
+
+1. Trong **Âm thanh → Micro**, nếu máy chưa có cáp ảo, bấm **Cài VB-CABLE**. Bộ cài x64 có sẵn trong app. Chọn **Install Driver**, khởi động lại Windows và mở lại app.
+2. Chọn mic thật ở **Mic nguồn**. Bấm **Xuất mic sang TikTok** để thay danh sách mic đích bằng **CABLE Input**. Chọn **Cân bằng** rồi bấm **Bắt đầu mic**.
+3. Kiểm tra trạng thái **DeepFilterNet 3** và đồng hồ **Ra**. Trong LIVE Studio chọn **CABLE Output (VB-Audio Virtual Cable)** làm mic duy nhất. Thử tắt khử ồn của LIVE Studio nếu giọng bị ngắt hoặc méo.
+4. Nếu chỉ thấy một đầu cáp, kiểm tra thiết bị phát và ghi trong Windows rồi bấm **Làm mới thiết bị**. Giữ app chạy trong lúc live.
+
+[VB-CABLE của VB-Audio](https://www.vb-cable.com/) là donationware. Mọi đóng góp đều được hoan nghênh.
 
 ---
 

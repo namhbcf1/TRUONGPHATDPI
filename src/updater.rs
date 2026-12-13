@@ -30,7 +30,6 @@ const ASSET_HINT: &str = ".exe";
 #[derive(Clone, Debug)]
 pub struct Release {
     pub tag: String,
-    pub version: Vec<u32>,
     pub asset_url: String,
     pub asset_size: u64,
     pub notes: String,
@@ -273,7 +272,6 @@ pub fn check(timeout: Duration) -> Result<Option<Release>, String> {
 
     Ok(Some(Release {
         tag,
-        version: latest,
         asset_url,
         asset_size,
         notes: v

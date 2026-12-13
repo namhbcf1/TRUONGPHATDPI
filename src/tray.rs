@@ -26,7 +26,6 @@ pub enum TrayEvent {
 
 pub struct Tray {
     pub rx: Receiver<TrayEvent>,
-    pub ok: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -139,8 +138,6 @@ extern "system" {
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn LoadIconW(inst: Hinstance, name: *const u16) -> Hicon;
     fn PostMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> i32;
-    fn FindWindowW(class: *const u16, title: *const u16) -> Hwnd;
-    fn IsWindowVisible(h: Hwnd) -> i32;
     fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
     fn GetProcAddress(
         m: *mut std::ffi::c_void,
@@ -593,10 +590,10 @@ pub fn start() -> Tray {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-        let mut d = new_nid(h);
+        let d = new_nid(h);
         Shell_NotifyIconW(NIM_DELETE, &d);
         DestroyWindow(h);
     });
 
-    Tray { rx, ok: true }
+    Tray { rx }
 }
