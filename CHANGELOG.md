@@ -4,6 +4,12 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.5] — 2026-12-13
+
+- Sửa lỗi nối mẫu có thể gây rè mic, làm mượt âm lượng và dùng chung bộ lọc cho nghe thử và phát trực tiếp.
+- Giữ cửa sổ trên thanh tác vụ khi chuyển ứng dụng. Chỉ nút **−** thu xuống khay. **X** và **Alt+F4** thoát hẳn.
+- Thêm báo lỗi tự nguyện, mặc định tắt. Có thể xem thống kê tổng hợp trong sổ lỗi.
+
 ## [1.1.4] — 2026-12-13
 
 - Thêm bộ cài VB-CABLE tiêu chuẩn để đưa tiếng mic đã lọc vào TikTok LIVE Studio.

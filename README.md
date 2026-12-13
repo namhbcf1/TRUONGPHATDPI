@@ -55,6 +55,15 @@ ISP chặn **hai lớp riêng biệt**:
 SonicDPI (dùng lại, MIT/Apache-2.0) chỉ làm TLS/QUIC, **không có DoH** — nên
 phần DNS t viết riêng.
 
+## Chẩn đoán và báo lỗi
+
+Mở **Chẩn đoán và báo lỗi** ở cuối mỗi tab. Tính năng mặc định tắt. Khi bật, app gửi qua HTTPS đến Cloudflare Workers của dự án. Nút **Gửi báo cáo thử** giúp kiểm tra kết nối.
+
+- [Sổ lỗi công khai](https://truongphatdpi-reports.bangachieu2.workers.dev/) hiển thị mã lỗi, phiên bản, nhóm Windows, ngày, số báo cáo và trạng thái. Chỉ quản trị viên có khóa mới xem được mẫu máy, bản dựng Windows, thời điểm chi tiết, dòng mã khi panic và đổi trạng thái.
+- Mỗi sự kiện có mã ngẫu nhiên riêng để tránh đếm hai lần khi thử gửi lại. Không có mã nhận dạng máy cố định. App không đính kèm log thô, âm thanh, nội dung mạng hay tên tài khoản. Cloudflare xử lý địa chỉ IP để giới hạn tần suất. Bảng D1 không lưu IP.
+- App giữ tối đa 80 báo cáo chờ gửi trong thư mục reports của TRUONGPHATTOOL, bỏ báo cáo quá 7 ngày khi chạy, và bỏ qua lỗi giống nhau trong 10 phút trong cùng phiên. Tắt gửi để xóa hàng chờ. Báo cáo đã nhận vẫn được tổng hợp trong 30 ngày, tác vụ hằng ngày dọn dữ liệu cũ.
+- Một số sự cố như mất điện, treo cứng, Windows buộc đóng hoặc lỗi trước khi khởi tạo không tạo được báo cáo. Dữ liệu từ máy khách chưa xác thực, cần kiểm chứng trước khi sửa và phát hành qua GitHub.
+
 ## Âm thanh
 
 - **Mic:** chọn mic nguồn, thêm/xoá tối đa 8 cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
@@ -333,9 +342,8 @@ engine mới sống, Store vẫn 200.
 
 ### Icon khay (system tray)
 
-- Bấm **X** hoặc **thu nhỏ** → cửa sổ **thu xuống khay** (không còn nút trên
-  taskbar), **engine vẫn chạy** (Steam vẫn vào được). Muốn thoát hẳn: chuột
-  phải icon → **Thoát**.
+- Chuyển ứng dụng vẫn giữ cửa sổ trên thanh tác vụ và trong Alt+Tab.
+- Bấm **−** để thu xuống khay và tiếp tục chạy nền. Bấm **X**, Alt+F4 hoặc **Thoát** trong menu khay để thoát hẳn.
 - Menu chuột phải: Mở TRUONGPHATDPI · Bật/Tắt gỡ chặn · Kiểm tra cập nhật ·
   Thoát. Nhấp đôi icon = mở cửa sổ.
 - Tooltip icon hiện trạng thái: `ĐANG BẬT (Steam vào được)` / `đang tắt`.

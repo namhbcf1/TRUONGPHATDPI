@@ -250,6 +250,7 @@ impl FanDeck {
         );
         ui.add_space(12.);
         if !self.error.is_empty() {
+            crate::diagnostics::report(crate::diagnostics::Code::Fan);
             ui.colored_label(Color32::LIGHT_RED, &self.error);
             if self.error.contains("cửa sổ khác") {
                 ui.label("Đóng FanDeck đang chạy riêng, sau đó bấm Quét lại.");

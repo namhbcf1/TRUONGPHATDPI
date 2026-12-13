@@ -169,39 +169,11 @@ fn enhance(raw: &[f32], preset: MicPreset) -> Result<Vec<f32>> {
     });
 
     const HOP: usize = 480;
-    const DELAY: usize = 3;
-    let initial_gain = 10.0f32.powf(30.0 / 20.0);
-    let mut gains = [initial_gain; DELAY];
-    let mut level_db = -55.0f32;
-    let mut gain_db = 30.0f32;
+    let mut gain = crate::audio::MicGain::new(&model);
     let mut output = Vec::with_capacity(raw.len());
     for frame in raw.chunks_exact(HOP) {
-        let input: [f32; HOP] = frame.try_into().unwrap();
-        let square = input.iter().map(|sample| sample * sample).sum::<f32>() / HOP as f32;
-        let frame_db = 10.0 * square.max(1e-12).log10();
-        level_db = if frame_db > level_db {
-            level_db + (frame_db - level_db) * 0.3
-        } else {
-            (level_db - 0.06).max(-100.0)
-        };
-        let wanted = (-25.0 - level_db).clamp(0.0, 30.0);
-        gain_db += (wanted - gain_db).clamp(-3.0, 0.2);
-        let gain = 10.0f32.powf(gain_db / 20.0);
-        let boosted = input.map(|sample| sample * gain);
-        let mut enhanced = [0.0f32; HOP];
-        let noisy = ndarray::ArrayView2::from_shape((1, HOP), &boosted[..])?;
-        let clean = ndarray::ArrayViewMut2::from_shape((1, HOP), &mut enhanced[..])?;
-        model
-            .process(noisy, clean)
-            .map_err(|error| anyhow!("DeepFilterNet: {error:#}"))?;
-        let undo = gains[0];
-        gains.rotate_left(1);
-        gains[DELAY - 1] = gain;
-        output.extend(
-            enhanced
-                .into_iter()
-                .map(|sample| (sample / undo).clamp(-1.0, 1.0)),
-        );
+        let input: &[f32; HOP] = frame.try_into().unwrap();
+        output.extend(gain.process(&mut model, input)?);
     }
     Ok(output)
 }
@@ -251,6 +223,19 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn filtered_voice_bursts_stay_finite_and_bounded() {
+        let raw: Vec<f32> = (0..SR).map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / SR as f32;
+            let level = match i / 9600 { 0 => 0.0, 1 => 0.005, 2 => 0.98, _ => 0.08 };
+            level * (0.7 * (181.0 * t).sin() + 0.3 * (362.0 * t).sin())
+        }).collect();
+        let cleaned = enhance(&raw, MicPreset::Balanced).unwrap();
+        assert_eq!(cleaned.len(), raw.len());
+        assert!(cleaned.iter().all(|x| x.is_finite() && x.abs() <= 1.0));
+        assert!(cleaned.iter().any(|x| x.abs() > 0.01));
+    }
 
     #[test]
     fn voice_test_resampler_preserves_native_rate() {

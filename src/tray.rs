@@ -1,4 +1,4 @@
-//! Icon khay hệ thống (system tray) — thu nhỏ/đóng cửa sổ thì xuống khay.
+//! Khay hệ thống và thao tác mở lại cửa sổ.
 //!
 //! VÌ SAO TỰ VIẾT Win32 thay vì dùng crate `tray-icon`:
 //!     `tray-icon` cần một winit event loop riêng, mà eframe đã giữ event loop
@@ -138,12 +138,6 @@ extern "system" {
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn LoadIconW(inst: Hinstance, name: *const u16) -> Hicon;
     fn PostMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> i32;
-    fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
-    fn GetProcAddress(
-        m: *mut std::ffi::c_void,
-        name: *const std::os::raw::c_char,
-    ) -> *mut std::ffi::c_void;
-    fn FreeLibrary(m: *mut std::ffi::c_void) -> i32;
 }
 
 #[link(name = "shell32")]
@@ -179,9 +173,10 @@ const TPM_BOTTOMALIGN: u32 = 0x20;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const SW_HIDE: i32 = 0;
-const SW_MINIMIZE: i32 = 6;
+const SW_SHOWMINNOACTIVE: i32 = 7;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
+const WS_EX_APPWINDOW: i32 = 0x0004_0000;
 
 const ID_SHOW: usize = 1;
 const ID_TOGGLE: usize = 2;
@@ -227,82 +222,18 @@ pub fn set_tip(text: &str) {
     }
 }
 
-/// Đưa cửa sổ chính "xuống khay": thu nhỏ + không có nút trên taskbar.
-///
-/// VÌ SAO KHÔNG ẨN HẲN (ShowWindow SW_HIDE / Visible(false)):
-///     đo thực tế trên máy: khi cửa sổ invisible, eframe/glow quay vòng vẽ
-///     liên tục -> 100% một nhân CPU. Còn khi THU NHỎ, CPU ~0,4%. Vì vậy ta
-///     thu nhỏ (cửa sổ vẫn "visible" với Windows) và bỏ nút taskbar bằng
-///     WS_EX_TOOLWINDOW -> người dùng chỉ thấy icon khay, máy không nóng.
-pub fn minimize_to_tray() {
-    unsafe {
-        let h = find_window_of_pid(GetCurrentProcessId());
-        if !h.is_null() {
-            ShowWindow(h, SW_MINIMIZE);
-        }
-    }
-}
-
-/// Bỏ nút trên taskbar (WS_EX_TOOLWINDOW). Gọi một lần sau khi cửa sổ tạo xong.
-pub fn make_tool_window() {
+/// Chỉ đổi kiểu cửa sổ khi người dùng bấm nút thu nhỏ của app.
+pub fn minimize_to_tray() -> bool {
     unsafe {
         let h = find_window_of_pid(GetCurrentProcessId());
         if h.is_null() {
-            return;
+            return false;
         }
-        let ex = GetWindowLongW(h, GWL_EXSTYLE);
-        if ex & WS_EX_TOOLWINDOW != 0 {
-            return;
-        }
-        SetWindowLongW(h, GWL_EXSTYLE, ex | WS_EX_TOOLWINDOW);
-        // Style nay chi co hieu luc sau mot chu ky hide/show.
+        let style = GetWindowLongW(h, GWL_EXSTYLE);
         ShowWindow(h, SW_HIDE);
-        ShowWindow(h, SW_SHOW);
-        dark_title_bar(h);
-        crate::elevate::log("tray: da bo nut taskbar (WS_EX_TOOLWINDOW)");
-    }
-}
-
-/// Thanh tiêu đề tối cho khớp mặt máy — Windows mặc định vẽ thanh sáng,
-/// đặt cạnh nền app tối sẽ thành một dải trắng rất lệch.
-fn dark_title_bar(h: Hwnd) {
-    unsafe {
-        let dwm = LoadLibraryW(wide("dwmapi.dll").as_ptr());
-        if dwm.is_null() {
-            return;
-        }
-        let proc = GetProcAddress(
-            dwm,
-            b"DwmSetWindowAttribute\0".as_ptr() as *const std::os::raw::c_char,
-        );
-        if proc.is_null() {
-            FreeLibrary(dwm);
-            return;
-        }
-        let set: extern "system" fn(Hwnd, u32, *const core::ffi::c_void, u32) -> i32 =
-            std::mem::transmute(proc);
-        const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-        const DWMWA_USE_IMMERSIVE_DARK_MODE_OLD: u32 = 19;
-        let on: i32 = 1;
-        let ptr = &on as *const i32 as *const core::ffi::c_void;
-        // Build 1809 dùng 19, từ build 18985 dùng 20 — gọi cả hai, cái sai trả lỗi.
-        if set(h, DWMWA_USE_IMMERSIVE_DARK_MODE, ptr, 4) != 0 {
-            set(h, DWMWA_USE_IMMERSIVE_DARK_MODE_OLD, ptr, 4);
-        }
-        FreeLibrary(dwm);
-    }
-}
-
-/// Gọi mỗi frame nhưng chỉ tốn 1 lệnh GetWindowLong khi style đã đúng.
-pub fn ensure_tool_window() {
-    unsafe {
-        let h = find_window_of_pid(GetCurrentProcessId());
-        if h.is_null() {
-            return;
-        }
-        if GetWindowLongW(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW == 0 {
-            make_tool_window();
-        }
+        SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW);
+        ShowWindow(h, SW_SHOWMINNOACTIVE);
+        true
     }
 }
 
@@ -312,6 +243,11 @@ fn show_main_window() {
         let pid = GetCurrentProcessId();
         let found = find_window_of_pid(pid);
         if !found.is_null() {
+            let style = GetWindowLongW(found, GWL_EXSTYLE);
+            if style & WS_EX_TOOLWINDOW != 0 {
+                ShowWindow(found, SW_HIDE);
+                SetWindowLongW(found, GWL_EXSTYLE, (style & !WS_EX_TOOLWINDOW) | WS_EX_APPWINDOW);
+            }
             ShowWindow(found, SW_RESTORE);
             ShowWindow(found, SW_SHOW);
             SetForegroundWindow(found);

@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS events (
+ id TEXT PRIMARY KEY, code TEXT NOT NULL, version TEXT NOT NULL,
+ build INTEGER NOT NULL, model TEXT NOT NULL, at INTEGER NOT NULL,
+ line INTEGER NOT NULL, received INTEGER DEFAULT (unixepoch())
+);
+CREATE INDEX IF NOT EXISTS by_time ON events(at);
+CREATE TABLE IF NOT EXISTS issues (
+ code TEXT NOT NULL, line INTEGER NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL,
+ changed INTEGER DEFAULT (unixepoch()), PRIMARY KEY(code,line,version)
+);

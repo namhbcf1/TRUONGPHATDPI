@@ -156,17 +156,23 @@ impl Resampler {
         if input.is_empty() {
             return;
         }
-        if (self.step() - 1.0).abs() < 1e-9 {
+        if self.pos == 0.0 && self.step() == 1.0 {
             output.extend_from_slice(input);
             self.last = input[input.len() - 1];
             return;
         }
         let mut pos = self.pos;
-        while pos < input.len() as f64 {
+        // Defer the fractional sample across a block boundary until its
+        // right-hand neighbour is available, even when clock trim changes.
+        while pos < 0.0 {
+            output.push(self.last + (input[0] - self.last) * (1.0 + pos) as f32);
+            pos += self.step();
+        }
+        while pos <= (input.len() - 1) as f64 {
             let i = pos as usize;
             let frac = (pos - i as f64) as f32;
             let a = input[i];
-            let b = input.get(i + 1).copied().unwrap_or(self.last);
+            let b = input.get(i + 1).copied().unwrap_or(a);
             output.push(a + (b - a) * frac);
             pos += self.step();
         }
@@ -188,8 +194,8 @@ impl OutputSink {
         // this keeps output queues around 25 ms rather than slowly drifting.
         let target = self.target_depth.max(1) as f32;
         let depth_error = (self.queue.len() as f32 - target) / target;
-        self.resampler
-            .set_trim(f64::from((depth_error * 0.0005).clamp(-0.001, 0.001)));
+        let wanted = f64::from((depth_error * 0.0005).clamp(-0.001, 0.001));
+        self.resampler.set_trim(self.resampler.trim * 0.98 + wanted * 0.02);
         self.scratch.clear();
         self.resampler.process(frame, &mut self.scratch);
         for &sample in &self.scratch {
@@ -342,6 +348,47 @@ impl Drop for MicRouter {
     }
 }
 
+/// Keep the same gain envelope for live routing and the A/B preview.
+/// Undo the envelope on the matching delayed output, not the current input.
+pub(crate) struct MicGain {
+    gain: f32,
+    history: std::collections::VecDeque<(f32, f32)>,
+}
+
+impl MicGain {
+    pub(crate) fn new(model: &df::tract::DfTract) -> Self {
+        let delay = model.lookahead + model.fft_size / model.hop_size - 1;
+        Self { gain: 1.0, history: vec![(1.0, 1.0); delay].into() }
+    }
+
+    pub(crate) fn process(&mut self, model: &mut df::tract::DfTract, frame: &[f32; FRAME]) -> Result<[f32; FRAME]> {
+        let peak = frame.iter().fold(0.0_f32, |p, x| p.max(x.abs()));
+        let target = (0.25 / peak.max(0.0001)).clamp(1.0, 4.0);
+        let start = self.gain;
+        self.gain += (target - start) * if target < start { 0.5 } else { 0.01 };
+        let ramp = |a: f32, b: f32, i: usize| a + (b - a) * ((i + 1) as f32 / FRAME as f32);
+        let mut boosted = *frame;
+        for (i, x) in boosted.iter_mut().enumerate() {
+            *x *= ramp(start, self.gain, i);
+        }
+        let mut out = [0.0; FRAME];
+        self.history.push_back((start, self.gain));
+        let (a, b) = self.history.pop_front().unwrap();
+        model.process(
+            ndarray::ArrayView2::from_shape((1, FRAME), &boosted[..])?,
+            ndarray::ArrayViewMut2::from_shape((1, FRAME), &mut out[..])?,
+        ).map_err(|e| anyhow!("DeepFilterNet: {e:#}"))?;
+        for (i, x) in out.iter_mut().enumerate() {
+            *x /= ramp(a, b, i);
+            if !x.is_finite() { *x = 0.0; }
+            if x.abs() > 0.9 {
+                *x = x.signum() * (0.9 + 0.1 * ((x.abs() - 0.9) * 10.0).tanh());
+            }
+        }
+        Ok(out)
+    }
+}
+
 fn mic_loop(
     stop: Arc<AtomicBool>,
     input: Arc<ArrayQueue<f32>>,
@@ -390,8 +437,7 @@ fn mic_loop(
     let mut converted = Vec::with_capacity(2048);
     let mut pending = Vec::with_capacity(FRAME * 4);
     let batch = ((FRAME as f64 * input_rate as f64 / SR as f64).ceil() as usize + 8).max(32);
-    let mut level_db = -55.0f32;
-    let mut gain_db = 0.0f32;
+    let mut gain = MicGain::new(&model);
     while !stop.load(Ordering::Relaxed) {
         raw.clear();
         while raw.len() < batch {
@@ -412,31 +458,7 @@ fn mic_loop(
             frame.copy_from_slice(&pending[..FRAME]);
             pending.drain(..FRAME);
             let input_db = rms_db(frame.iter().copied());
-            let mut output = frame;
-            {
-                let mean_square = frame.iter().map(|s| s * s).sum::<f32>() / FRAME as f32;
-                let frame_db = 10.0 * mean_square.max(1e-12).log10();
-                level_db = if frame_db > level_db {
-                    level_db + (frame_db - level_db) * 0.3
-                } else {
-                    (level_db - 0.06).max(-100.0)
-                };
-                let wanted = (-25.0 - level_db).clamp(0.0, 30.0);
-                gain_db += (wanted - gain_db).clamp(-3.0, 0.2);
-                let gain = 10.0f32.powf(gain_db / 20.0);
-                let boosted = frame.map(|s| s * gain);
-                let noisy = ndarray::ArrayView2::from_shape((1, FRAME), &boosted[..]);
-                let enhanced = ndarray::ArrayViewMut2::from_shape((1, FRAME), &mut output[..]);
-                if let (Ok(noisy), Ok(enhanced)) = (noisy, enhanced) {
-                    if model.process(noisy, enhanced).is_ok() {
-                        for sample in &mut output {
-                            *sample = (*sample / gain).clamp(-1.0, 1.0);
-                        }
-                    } else {
-                        output = frame;
-                    }
-                }
-            }
+            let output = gain.process(&mut model, &frame).unwrap_or(frame);
             meters
                 .mic_in_db
                 .store(input_db.to_bits(), Ordering::Relaxed);
@@ -513,7 +535,7 @@ where
                 let _ = queue.push((sum / channels as f32).clamp(-1.0, 1.0));
             }
         },
-        move |_error| {},
+        move |_error| crate::diagnostics::MIC_ERROR.store(true, Ordering::Relaxed),
         None,
     )
 }
@@ -524,17 +546,36 @@ fn build_output<T: SizedSample + FromSample<f32>>(
     queue: Arc<ArrayQueue<f32>>,
 ) -> Result<Stream, cpal::Error> {
     let channels = usize::from(config.channels).max(1);
+    let reserve = config.sample_rate as usize * 25 / 1000;
+    let fade = (config.sample_rate / 500).max(1) as f32;
+    let mut playing = false;
+    let mut volume = 0.0_f32;
+    let mut tail = 0.0_f32;
     device.build_output_stream(
         config.clone(),
         move |data: &mut [T], _| {
+            if !playing && queue.len() >= reserve.max(data.len() / channels) {
+                playing = true;
+                volume = 0.0;
+            }
             for frame in data.chunks_mut(channels) {
-                let sample = T::from_sample_(queue.pop().unwrap_or(0.0));
+                let value = if let Some(x) = playing.then(|| queue.pop()).flatten() {
+                    volume = (volume + 1.0 / fade).min(1.0);
+                    tail = x * volume;
+                    tail
+                } else {
+                    playing = false;
+                    tail *= 0.92;
+                    if tail.abs() < 1e-7 { tail = 0.0; }
+                    tail
+                };
+                let sample = T::from_sample_(value);
                 for out in frame {
                     *out = sample;
                 }
             }
         },
-        move |_error| {},
+        move |_error| crate::diagnostics::OUT_ERROR.store(true, Ordering::Relaxed),
         None,
     )
 }
@@ -579,6 +620,29 @@ mod tests {
         assert_eq!(settings.mic_outputs.len(), 1);
         assert!(settings.mic_outputs.iter().all(String::is_empty));
         assert!(settings.speaker_outputs.is_empty());
+    }
+
+    #[test]
+    fn streaming_tone_has_no_block_edge_clicks() {
+        let tone: Vec<_> = (0..SR).map(|i| (std::f64::consts::TAU * 997.0 * i as f64 / SR as f64).sin() as f32 * 0.6).collect();
+        for (src, dst, trim) in [(SR, SR, -0.0005), (SR, SR, 0.0005), (44100, SR, 0.0), (SR, 44100, 0.0)] {
+            let mut resampler = Resampler::new(src,dst);
+            resampler.set_trim(trim);
+            let mut out = Vec::new();
+            for block in tone.chunks(FRAME) {
+                resampler.process(block,&mut out);
+            }
+            let step = resampler.step();
+            let max_error = out.iter().enumerate().map(|(i,x)| {
+                let pos = i as f64 * step;
+                let k = pos.floor() as usize;
+                let expected = tone[k] + (tone.get(k+1).unwrap_or(&tone[k]) - tone[k]) * pos.fract() as f32;
+                (x-expected).abs()
+            }).fold(0.0_f32,f32::max);
+            println!("{src} -> {dst} trim={trim} max_error={max_error}");
+            assert!(max_error < 0.00001);
+            assert!((out.len() as f64 * step-tone.len() as f64).abs()<2.0);
+        }
     }
 
     #[test]

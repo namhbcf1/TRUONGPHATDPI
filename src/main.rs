@@ -8,6 +8,7 @@
 
 mod app;
 mod cable;
+mod diagnostics;
 mod fan;
 mod audio;
 mod audio_speaker;
@@ -36,6 +37,7 @@ fn main() {
     elevate::install_panic_hook();
 
     if let Err(e) = run() {
+        diagnostics::report(diagnostics::Code::Startup);
         elevate::log(&format!("FATAL: {e}"));
         elevate::message_box(
             &format!(
@@ -209,6 +211,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
+    diagnostics::init();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // Trang gỡ chặn DPI cao ~660; app tự nới ra khi mở trang Âm thanh.
@@ -217,7 +220,7 @@ fn run() -> Result<(), String> {
             .with_resizable(true)
             .with_decorations(false)
             .with_transparent(false)
-            .with_taskbar(false) // app nền: chỉ icon khay, không nút taskbar
+            .with_taskbar(true)
             .with_title("TRUONGPHATDPI")
             .with_icon(app::window_icon()),
         centered: true,

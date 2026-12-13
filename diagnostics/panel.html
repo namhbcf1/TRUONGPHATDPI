@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="vi"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sổ lỗi · TRUONGPHATDPI</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#142b34;font:15px/1.55 "Segoe UI",sans-serif}header{background:#102a35;color:white}nav,main{width:min(1190px,94%);margin:auto}nav,.bar,.controls,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}nav{height:70px;font-weight:700;letter-spacing:.04em}svg{width:36px}nav span{color:#a6bec6;font-weight:400;letter-spacing:0}.space{flex:1}button,input,select{font:inherit;border:1px solid #ccd7da;background:white;color:inherit;padding:9px 14px;border-radius:7px;max-width:100%}button,select{cursor:pointer}button:hover{border-color:#008774}button.primary{background:#007968;color:white;border-color:#007968;font-weight:600}button.primary:hover{background:#005c50}button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #70d5cc}nav button{background:none;border-color:#56717b}main{padding:28px 0 60px}h1,h2,p{margin:0 0 12px}h1{font-size:32px;letter-spacing:-1px}h2{font-size:19px}small,.muted{color:#536c73;font-size:14px}#login{margin:9vh auto;width:min(100%,455px);background:white;padding:34px;border:1px solid #d6e1e2;border-radius:14px}#login input,#login button{display:block;margin-top:12px;width:100%}.controls{margin:18px 0}.controls>*{flex:auto}.controls input{width:215px}.metrics{display:grid;grid-template-columns:1fr 1fr 1fr 2fr;background:white;border:1px solid #dbe3e4;border-radius:12px;overflow:hidden;margin:14px 0}.metrics>div{padding:20px;border-left:1px solid #edf0ef}strong{display:block;font-size:32px;font-variant-numeric:tabular-nums}#graph{display:flex;align-items:end;height:50px;gap:3px}#graph i{background:#008978;flex:1;border-radius:2px 2px 0 0;min-height:2px}.grid{display:grid;grid-template-columns:1.8fr 1fr;gap:18px;align-items:start}.panel{background:white;border:1px solid #dbe3e4;border-radius:12px;padding:20px;min-width:0}.row{text-align:left;width:100%;padding:15px 10px;border:0;border-top:1px solid #e3eaeb;border-radius:0}.row:hover,.active{background:#ebf7f5}.active{box-shadow:inset 3px 0 #007968}.row b{font-size:16px}.row small{display:block}.tag{font-size:13px;background:#f2f4f5;border-radius:6px;padding:3px 8px}.again,.open{color:#a23d20;background:#ffede6}.working{color:#24599c;background:#e6f1ff}.fixed{color:#036858;background:#d9f5ed}#notice{color:#ab3215;margin:12px auto;max-width:700px}#detail p{overflow-wrap:anywhere}#detail select{margin-bottom:18px;width:100%}hr{border:none;border-top:1px solid #dae5e6;margin:18px 0}code{font-size:13px;color:#376478}#empty{padding:24px 4px}a{color:#007968}button:disabled{opacity:.6}[hidden]{display:none!important}@media(max-width:800px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr}.metrics>div{padding:12px}.row{gap:8px}nav span{display:none}h1{font-size:26px}.panel{padding:14px}.controls>*{width:45%}.controls input{width:100%}}
+</style>
+<header><nav><svg viewBox="0 0 36 36" fill="none" stroke="#55e4be" stroke-width="3"><path d="M1 19H9L14 6L21 30L26 15L29 19H35"/></svg>TRUONGPHATDPI <span> / &nbsp; Chẩn đoán</span><div class="space"></div><button id="logout" hidden>Đăng xuất</button></nav></header>
+<main>
+<button id="manage" style="float:right;margin:0 0 10px 12px">Quản trị</button>
+<form id="login" hidden>
+<h2>Quản trị</h2>
+<p class="muted">Xem chi tiết dòng máy và cập nhật trạng thái xử lý.</p>
+<label>Khóa quản trị<input id="key" type="password" autocomplete="current-password" required></label>
+<button class="primary">Mở quản trị</button>
+</form>
+<div id="notice" role="alert"></div>
+<section id="dashboard" style="clear:both">
+<div class="bar"><h1>Sổ lỗi ứng dụng</h1><div class="space"></div><select id="days" aria-label="Khoảng thời gian"><option value="1">24 giờ qua</option><option value="7" selected>7 ngày qua</option><option value="30">30 ngày qua</option></select><button id="reload" class="primary">Làm mới</button></div>
+<div class="muted" id="sync"></div>
+<div class="metrics"><div>Báo cáo<strong id="total"></strong></div><div>Nhóm chưa xử lý<strong id="pending"></strong></div><div>Lỗi tái diễn<strong id="again"></strong></div><div>Xu hướng theo ngày · UTC+7<div id="graph"></div></div></div>
+<div class="controls"><input type="search" id="search" placeholder="Mã lỗi, dòng máy, Windows…" aria-label="Tìm lỗi"><select id="ver" aria-label="Phiên bản"></select><select id="os" aria-label="Windows"></select><select id="model" aria-label="Dòng máy"></select><select id="status" aria-label="Trạng thái"><option value="">Mọi trạng thái</option></select><button id="clear">Xóa bộ lọc</button></div>
+<div class="grid"><section class="panel"><div class="bar"><h2>Nhóm sự cố</h2><div class="space"></div><select id="sort" aria-label="Sắp xếp"><option value="n">Nhiều nhất</option><option value="last">Mới nhất</option></select></div><div id="list"></div></section><aside class="panel" id="detail"></aside></div>
+<p class="muted" style="margin-top:18px">Số liệu tính theo báo cáo, không đếm máy duy nhất. Dữ liệu do máy khách gửi, cần xác minh trước khi sửa. Tự làm mới mỗi 60 giây.</p>
+</section></main>
+<script>
+const $=id=>document.getElementById(id)
+const labels={panic:"Ứng dụng gặp panic",startup:"Không mở được ứng dụng",admin:"Thiếu quyền quản trị",driver:"Không nạp được WinDivert",dns:"Bộ lọc DNS dừng hoặc không mở được",engine_start:"Không khởi động được DPI",engine_exit:"DPI dừng bất thường",engine_recovery:"Không khôi phục được DPI",mic:"Không mở được mic",mic_stream:"Lỗi luồng thu mic",output_stream:"Lỗi luồng phát âm thanh",denoise:"Không nạp được bộ lọc âm",speaker:"Lỗi chia loa",cable:"Không mở được bộ cài VB-CABLE",fan:"Lỗi điều khiển quạt",update_check:"Lỗi kiểm tra phiên bản",update_download:"Không tải được bản mới",update_apply:"Không khởi chạy được cập nhật",test:"Báo cáo thử"}
+const states={open:"Mới",working:"Đang xử lý",fixed:"Đã sửa",again:"Tái diễn"}
+const tips={panic:"Đối chiếu dòng mã với đúng phiên bản. Dòng mã có thể thuộc thư viện phụ thuộc.",driver:"Kiểm tra chữ ký driver và nhật ký dịch vụ Windows trên máy thử.",fan:"Kiểm tra mẫu máy, phiên bản firmware và kết nối bộ điều khiển trước khi thử lại.",dns:"Thử lại trên cùng bản Windows và kiểm tra kết nối DNS.",test:"Đường gửi báo cáo đã hoạt động. Đây là sự kiện kiểm tra.",denoise:"Kiểm tra khả năng tải mô hình và bộ nhớ khi bật lọc âm."}
+let token="",data=[],selected="",busy=false
+const stamp=(t,time=false)=>new Date(t*1000)[token||time?"toLocaleString":"toLocaleDateString"]("vi-VN",{timeZone:"Asia/Ho_Chi_Minh"})
+const node=(tag,text,cl="")=>{let n=document.createElement(tag);n.textContent=text;n.className=cl;return n}
+const options=(id,title,field)=>{const el=$(id),old=el.value;el.replaceChildren(new Option(title,""));for(const v of [...new Set(data.map(r=>String(r[field])))].sort())el.add(new Option(v,v));el.value=old;if(el.selectedIndex<0)el.selectedIndex=0}
+for(const [k,v] of Object.entries(states))$("status").add(new Option(v,k))
+async function api(path,body){
+ const r=await fetch(path,{method:body?"POST":"GET",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined})
+ if(!r.ok)throw Error(r.status===401?"Khóa quản trị không đúng hoặc đã thay đổi.":r.status===429?"Quá nhiều yêu cầu. Thử lại sau một phút.":"Máy chủ chưa phản hồi đúng. Hãy thử lại.")
+ return r.status===204?null:r.json()
+}
+async function load(){
+ if(busy)return
+ busy=true;$("reload").disabled=true
+ try{
+ const response=await api((token?"/api/summary":"/api/overview")+"?days="+$("days").value)
+ data=response.rows;if(token)$("login").hidden=true
+ $("manage").hidden=!!token;$("logout").hidden=$("model").hidden=!token
+ $("sync").textContent="Cập nhật lúc "+stamp(Date.now()/1000,true)+" · UTC+7"
+ $("notice").textContent=response.truncated?"Đang hiển thị 5.000 dòng tổng hợp mới nhất. Hãy chọn khoảng ngắn hơn.":""
+ options("ver","Mọi phiên bản","version");options("model","Mọi dòng máy","model");options("os","Mọi bản Windows","build");render()
+ }catch(e){if(!$("login").hidden)token="";$("notice").textContent=e.message}finally{busy=false;$("reload").disabled=false}
+}
+function render(){
+ let groups=new Map(),trend={},key=$("search").value.trim().toLowerCase()
+ for(const r of data){
+ if($("ver").value&&r.version!==$("ver").value||$("model").value&&r.model!==$("model").value||$("os").value&&String(r.build)!==$ ("os").value)continue
+ if(![r.code,labels[r.code],r.model,r.build,r.line].join(" ").toLowerCase().includes(key))continue
+ const id=[r.code,r.line,r.version,token?"":r.state].join("/")
+ let g=groups.get(id)||{...r,id,n:0,models:new Map()}
+ g.n+=r.n;g.last=Math.max(g.last,r.last);g.first=Math.min(g.first,r.first)
+ if(r.state==="again")g.state="again"
+ const m=r.model+" · Windows "+r.build
+ g.models.set(m,(g.models.get(m)||0)+r.n);groups.set(id,g)
+ }
+ let arr=[...groups.values()].filter(g=>!$("status").value||$("status").value===g.state).sort((a,b)=>b[$("sort").value]-a[$("sort").value])
+ const ids=new Set(arr.map(r=>r.id))
+ for(const r of data)if(ids.has([r.code,r.line,r.version,token?"":r.state].join("/"))&&(!$("model").value||r.model===$("model").value)&&(!$("os").value||String(r.build)===$("os").value)&&[r.code,labels[r.code],r.model,r.build,r.line].join(" ").toLowerCase().includes(key))trend[r.day]=(trend[r.day]||0)+r.n
+ $("total").textContent=arr.reduce((a,g)=>a+g.n,0)
+ $("pending").textContent=arr.filter(g=>g.state!=="fixed"&&g.code!=="test").length
+ $("again").textContent=arr.filter(g=>g.state==="again"&&g.code!=="test").length
+ $("graph").replaceChildren()
+ for(let i=+$("days").value;i>=0;i--){
+ const d=new Date(Date.now()+25200000-i*86400000).toISOString().slice(0,10)
+ const b=node("i","");b.title=d+" · "+(trend[d]||0);b.style.height=(trend[d]||0)*100/Math.max(1,...Object.values(trend))+"%";$("graph").append(b)
+ }
+ const list=$("list"),detail=$("detail");list.replaceChildren();detail.replaceChildren()
+ if(!arr.length){list.append(node("p",data.length?"Không có báo cáo khớp bộ lọc.":"Chưa nhận được báo cáo trong khoảng này."));detail.append(node("h2","Kiểm tra kết nối"),node("p","Trong app, mở Chẩn đoán và báo lỗi, bật tự động gửi và bấm Gửi báo cáo thử."));return}
+ const g=arr.find(x=>x.id===selected)||arr[0];selected=g.id
+ for(const x of arr){
+ let b=node("button","","row"+(x===g?" active":"")),title=node("div",labels[x.code],"space")
+ title.append(node("small","v"+x.version+" · "+stamp(x.last)))
+ b.append(title,node("span",states[x.state],"tag "+x.state),node("b",String(x.n)))
+ b.onclick=()=>{selected=x.id;render();if(innerWidth<800)detail.scrollIntoView({behavior:"smooth"})};list.append(b)
+ }
+ detail.append(node("code",g.code+" / v"+g.version+(g.line?" / dòng "+g.line:"")),node("h2",labels[g.code]),node("p",tips[g.code]||"So sánh các dòng máy và phiên bản bị ảnh hưởng, sau đó thử tái hiện lỗi trên máy thử."),node("p","Đầu tiên · "+stamp(g.first),"muted"),node("p","Gần nhất · "+stamp(g.last),"muted"),node("label","Trạng thái nhóm trên toàn bộ dòng máy"))
+ const select=node("select","");select.setAttribute("aria-label","Sửa trạng thái")
+ for(const [k,v] of Object.entries(states))if(k!=="again"||g.state===k)select.add(new Option(v,k))
+ select.value=g.state
+ select.onchange=async()=>{select.disabled=true;try{await api("/api/state",{code:g.code,line:g.line,version:g.version,state:select.value});await load()}catch(e){$("notice").textContent=e.message;select.value=g.state}finally{select.disabled=false}}
+ if(token)detail.append(select)
+ else detail.lastChild.remove()
+ detail.append(node("h2",token?"Dòng máy trong bộ lọc":"Hệ điều hành"))
+ for(const [m,n] of [...g.models].sort((a,b)=>b[1]-a[1])){const line=node("div","","row");line.append(node("span",m,"space"),node("b",n));detail.append(line)}
+}
+$("manage").onclick=()=>{$("login").hidden=!$("login").hidden;if(!$("login").hidden)$("key").focus()}
+$("login").onsubmit=e=>{e.preventDefault();if(busy)return;token=$("key").value.trim();$("key").value="";load()}
+$("logout").onclick=()=>{token="";location.reload()}
+$("reload").onclick=$("days").onchange=load
+for(const id of ["ver","os","model","status","sort","search"])$(id).oninput=render
+$("clear").onclick=()=>{for(const id of ["ver","os","model","status","search"])$(id).value="";render()}
+setInterval(()=>{if(!document.hidden&&!$("dashboard").hidden&&document.activeElement.tagName!=="SELECT")load()},60000)
+load()
+</script></html>

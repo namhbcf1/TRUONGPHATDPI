@@ -35,7 +35,7 @@ pub struct Release {
     pub notes: String,
 }
 
-fn tls_config() -> std::sync::Arc<ClientConfig> {
+pub(crate) fn tls_config() -> std::sync::Arc<ClientConfig> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
     std::sync::Arc::new(

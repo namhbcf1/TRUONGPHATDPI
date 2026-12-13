@@ -13,6 +13,7 @@ use crate::domains::{self, Group, Report, State};
 use crate::session::Session;
 use crate::tray::{Tray, TrayEvent};
 use crate::updater;
+use crate::diagnostics::{report, Code};
 use crate::voice_test::{CaptureJob, TestPlayer, VoiceTake};
 
 #[cfg(windows)]
@@ -93,7 +94,6 @@ pub struct App {
     /// Có lệnh BẬT bị hoãn vì đang bận — tự chạy khi rảnh.
     pending_start: bool,
     frame_count: u32,
-    tool_window_done: bool,
     /// Trang đang mở: DPI hoặc Âm thanh.
     page: Page,
     fan: Option<crate::fan::FanDeck>,
@@ -170,7 +170,6 @@ impl App {
             dns_restarts: 0,
             pending_start: false,
             frame_count: 0,
-            tool_window_done: false,
             page: match std::env::var("TRUONGPHAT_PAGE").as_deref() { Ok("audio") => Page::Audio, Ok("fan") => Page::Fan, _ => Page::Steam },
             fan: None,
             debug_scroll: std::env::var("TRUONGPHAT_SCROLL")
@@ -367,11 +366,7 @@ impl App {
         });
     }
 
-    /// Xử lý icon khay + đóng/thu nhỏ cửa sổ.
-    ///
-    /// QUY ƯỚC: bấm X hoặc thu nhỏ KHÔNG thoát app — cửa sổ ẩn xuống khay,
-    /// engine vẫn chạy (Steam vẫn vào được). Thoát thật chỉ qua menu khay →
-    /// "Thoát".
+    /// Chỉ nút trừ đưa cửa sổ xuống khay. Đổi tiêu điểm không đổi trạng thái.
     fn handle_shell(&mut self, ctx: &egui::Context) {
         use egui::ViewportCommand;
 
@@ -404,37 +399,16 @@ impl App {
                 }
                 TrayEvent::Quit => {
                     crate::elevate::log("tray: thoat theo yeu cau");
-                    self.exit_requested = true;
-                    self.fan.take();
-                    if let Some(s) = self.session.take() {
-                        s.stop();
-                    }
-                    ctx.send_viewport_cmd(ViewportCommand::Close);
+                    self.quit(ctx);
                     return;
                 }
             }
         }
 
-        // Bấm X -> thu nhỏ xuống khay, không thoát.
-        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested && !self.hidden {
-            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
-            self.close_to_tray();
+        if ctx.input(|i| i.viewport().close_requested()) && !self.exit_requested {
+            self.quit(ctx);
+            return;
         }
-
-        // Thu nhỏ -> xuống khay (thực chất là giữ thu nhỏ + bỏ nút taskbar).
-        if !self.hidden
-            && ctx.input(|i| i.viewport().minimized).unwrap_or(false)
-            && std::env::var("TRUONGPHAT_MINHIDE").ok().as_deref() != Some("0")
-        {
-            crate::tray::minimize_to_tray();
-            self.hidden = true;
-        }
-
-        // Bỏ nút taskbar (chỉ icon khay). Gọi lại nếu winit lỡ reset style.
-        if !self.hidden {
-            crate::tray::ensure_tool_window();
-        }
-        let _ = self.tool_window_done;
 
         let tip = if self.busy {
             "TRUONGPHATDPI — đang xử lý"
@@ -446,10 +420,13 @@ impl App {
         crate::tray::set_tip(tip);
     }
 
-    fn close_to_tray(&mut self) {
-        crate::tray::minimize_to_tray();
-        self.hidden = true;
-        self.say("Đã ẩn xuống khay. Mở lại từ biểu tượng khay.", MsgKind::Dim);
+    fn quit(&mut self, ctx: &egui::Context) {
+        self.exit_requested = true;
+        self.fan.take();
+        if let Some(s) = self.session.take() {
+            s.stop();
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 
     /// Tự cập nhật: kiểm tra GitHub Releases (mặc định BẬT).
@@ -499,6 +476,7 @@ impl App {
         crate::elevate::log(&format!("updater: ap dung {tag} -> {}", path.display()));
         self.say(format!("Đang cập nhật lên {tag}…"), MsgKind::Ok);
         if let Err(e) = updater::install_and_restart(&path) {
+            report(Code::UpdateApply);
             self.update_ready = None;
             self.say(format!("Cập nhật lỗi: {e}"), MsgKind::Err);
         }
@@ -521,6 +499,7 @@ impl App {
             .map(|s| !s.dns.is_running())
             .unwrap_or(false);
         if dns_dead {
+            report(Code::Dns);
             crate::elevate::log("watchdog: DoH da dung -> dung lai ca phien");
             if let Some(s) = self.session.take() {
                 s.stop();
@@ -563,6 +542,7 @@ impl App {
             return;
         }
 
+        report(Code::EngineExit);
         let res = self
             .session
             .as_mut()
@@ -587,6 +567,7 @@ impl App {
             Err(e) => {
                 self.engine_restarts = 9;
                 crate::elevate::log(&format!("watchdog: khoi dong lai THAT BAI: {e}"));
+                report(Code::EngineRecovery);
                 self.say(format!("Engine chết, không cứu được: {e}"), MsgKind::Err);
             }
         }
@@ -609,7 +590,10 @@ impl App {
                             env!("CARGO_PKG_VERSION")
                         ));
                     }
-                    Err(e) => crate::elevate::log(&format!("updater: check loi: {e}")),
+                    Err(e) => {
+                        report(Code::UpdateCheck);
+                        crate::elevate::log(&format!("updater: check loi: {e}"));
+                    }
                 }
             }
         }
@@ -628,7 +612,10 @@ impl App {
                             MsgKind::Ok,
                         );
                     }
-                    Err(e) => self.say(format!("Tải bản mới lỗi: {e}"), MsgKind::Warn),
+                    Err(e) => {
+                        report(Code::UpdateDownload);
+                        self.say(format!("Tải bản mới lỗi: {e}"), MsgKind::Warn);
+                    }
                 }
             }
         }
@@ -667,6 +654,10 @@ impl App {
                         self.say("Da go chan xong - 10 giay nua mo Steam...", MsgKind::Ok);
                     }
                     Err(e) => {
+                        report(if e.starts_with("Cần quyền") { Code::Admin }
+                            else if e.contains("WinDivert") || e.starts_with("Driver:") { Code::Driver }
+                            else if e.contains("DNS") { Code::Dns }
+                            else { Code::EngineStart });
                         self.say(format!("Lỗi: {e}"), MsgKind::Err);
                     }
                 }
@@ -739,10 +730,10 @@ impl App {
             });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if window_button(ui, true) {
-                    self.close_to_tray();
+                    self.quit(ui.ctx());
                 }
                 if window_button(ui, false) {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                    self.hidden = crate::tray::minimize_to_tray();
                 }
                 ui.add_space(8.0);
                 ui.label(reg_text(format!("v{}", env!("CARGO_PKG_VERSION")), 11.0).color(FG_MUTE));
@@ -1119,6 +1110,7 @@ impl App {
                     self.mic_start_rx = None;
                     self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic đã dừng".into();
+                    report(if error.contains("khử ồn") { Code::Denoise } else { Code::Mic });
                     self.audio_error = error;
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -1126,6 +1118,7 @@ impl App {
                     self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic không khởi động được".into();
                     self.audio_error = "Luồng mở mic đã dừng bất ngờ.".into();
+                    report(Code::Mic);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1142,6 +1135,7 @@ impl App {
                 }
                 Ok(Err(error)) => {
                     self.speaker_start_rx = None;
+                    report(Code::Speaker);
                     self.audio_scope = AudioScope::Speaker;
                     self.audio_status = "Chia loa đã dừng".into();
                     self.audio_error = error;
@@ -1151,6 +1145,7 @@ impl App {
                     self.audio_scope = AudioScope::Speaker;
                     self.audio_status = "Chia loa không khởi động được".into();
                     self.audio_error = "Luồng loopback loa đã dừng bất ngờ.".into();
+                    report(Code::Speaker);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1166,6 +1161,7 @@ impl App {
             .and_then(|splitter| splitter.take_error())
         {
             self.audio_error = error;
+            report(Code::Speaker);
             self.stop_speaker_audio();
         }
 
@@ -1281,7 +1277,10 @@ impl App {
                     self.audio_status.clear();
                     match crate::cable::install() {
                         Ok(()) => self.audio_status = "Chọn Install Driver, khởi động lại Windows rồi mở lại app.".into(),
-                        Err(e) => self.audio_error = e.to_string(),
+                        Err(e) => {
+                            report(Code::Cable);
+                            self.audio_error = e.to_string();
+                        }
                     }
                 }
                 ui.label("Mic ảo cho TikTok LIVE Studio");
@@ -1594,7 +1593,7 @@ fn reg_text(text: impl Into<String>, size: f32) -> RichText {
 }
 
 fn window_button(ui: &mut egui::Ui, close: bool) -> bool {
-    let hint = if close { "Đóng xuống khay" } else { "Thu nhỏ" };
+    let hint = if close { "Thoát ứng dụng" } else { "Thu nhỏ xuống khay" };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(38.0, 32.0), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, hint));
     let hovered = response.hovered();
@@ -2127,6 +2126,7 @@ impl eframe::App for App {
                                 } else {
                                     self.draw_dpi_page(ui);
                                 }
+                                crate::diagnostics::ui(ui);
                                 // content_size của ScrollArea bị kẹp theo khung
                                 // nhìn; đo thẳng khối nội dung mới đúng.
                                 body_h = ui.min_rect().bottom() - top;
