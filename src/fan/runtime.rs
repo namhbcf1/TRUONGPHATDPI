@@ -119,7 +119,7 @@ pub(super) fn prepare() -> std::io::Result<std::path::PathBuf> {
     )
     .join("TRUONGPHATDPI")
     .join("FanDeck")
-    .join("6783996fb669b152");
+    .join("2d0691698f13f905");
     fs::create_dir_all(&folder)?;
     for &(name, data) in FILES {
         let file = folder.join(name);

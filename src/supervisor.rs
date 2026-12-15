@@ -1,4 +1,5 @@
 //! Giam sat tien trinh SonicDPI: giai nen, chay, dung.
+#![allow(dead_code)]
 //!
 //! VI SAO DUNG PROCESS CON thay vi nap engine vao cung tien trinh:
 //!     - Chinh repo SonicDPI lam vay: `sonicdpi-tray` spawn `sonicdpi.exe`,

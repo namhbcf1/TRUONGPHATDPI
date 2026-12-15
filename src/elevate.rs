@@ -106,8 +106,12 @@ pub fn log(msg: &str) {
 /// Hook này đảm bảo luôn có dấu vết.
 pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
-        crate::diagnostics::capture(crate::diagnostics::Code::Panic, info.location().map_or(0, |l| l.line()));
         let msg = format!("PANIC: {info}");
+        crate::diagnostics::capture_detail(
+            crate::diagnostics::Code::Panic,
+            info.location().map_or(0, |l| l.line()),
+            &msg,
+        );
         log(&msg);
         message_box(
             &format!(

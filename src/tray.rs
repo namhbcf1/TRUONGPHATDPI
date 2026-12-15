@@ -138,6 +138,7 @@ extern "system" {
     fn RegisterWindowMessageW(name: *const u16) -> u32;
     fn LoadIconW(inst: Hinstance, name: *const u16) -> Hicon;
     fn PostMessageW(h: Hwnd, msg: u32, w: usize, l: isize) -> i32;
+    fn PostQuitMessage(exit_code: i32);
 }
 
 #[link(name = "shell32")]
@@ -156,6 +157,8 @@ const WM_APP_TIP: u32 = 0x8000 + 2;
 const WM_COMMAND: u32 = 0x0111;
 const WM_RBUTTONUP: usize = 0x0205;
 const WM_PAINT: u32 = 0x000F;
+const WM_CLOSE: u32 = 0x0010;
+const WM_DESTROY: u32 = 0x0002;
 const WM_ERASEBKGND: u32 = 0x0014;
 const WM_LBUTTONUP: usize = 0x0202;
 const WM_LBUTTONDBLCLK: usize = 0x0203;
@@ -173,6 +176,7 @@ const TPM_BOTTOMALIGN: u32 = 0x20;
 const SW_SHOW: i32 = 5;
 const SW_RESTORE: i32 = 9;
 const SW_HIDE: i32 = 0;
+#[allow(dead_code)]
 const SW_SHOWMINNOACTIVE: i32 = 7;
 const GWL_EXSTYLE: i32 = -20;
 const WS_EX_TOOLWINDOW: i32 = 0x0000_0080;
@@ -188,8 +192,16 @@ fn wide(s: &str) -> Vec<u16> {
 }
 
 static SENDER: OnceLock<Mutex<Sender<TrayEvent>>> = OnceLock::new();
+static NOOP_SENDER: OnceLock<Sender<TrayEvent>> = OnceLock::new();
 static HIDDEN_HWND: OnceLock<Mutex<isize>> = OnceLock::new();
 static TIP: OnceLock<Mutex<String>> = OnceLock::new();
+
+/// Khay rỗng dành cho chế độ chụp ảnh giao diện tự động (không đăng ký icon taskbar).
+pub fn noop() -> Tray {
+    let (tx, rx) = channel();
+    let _ = NOOP_SENDER.set(tx);
+    Tray { rx }
+}
 
 fn send(ev: TrayEvent) {
     if let Some(m) = SENDER.get() {
@@ -222,6 +234,29 @@ pub fn set_tip(text: &str) {
     }
 }
 
+/// Xoá icon khỏi khay hệ thống ngay lập tức (gọi khi thoát app hoặc trước khi elevate).
+pub fn remove() {
+    if let Some(m) = HIDDEN_HWND.get() {
+        if let Ok(mut raw) = m.lock() {
+            if *raw != 0 {
+                let h = *raw as Hwnd;
+                *raw = 0;
+                unsafe {
+                    let d = new_nid(h);
+                    Shell_NotifyIconW(NIM_DELETE, &d);
+                    PostMessageW(h, WM_CLOSE, 0, 0);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for Tray {
+    fn drop(&mut self) {
+        remove();
+    }
+}
+
 /// Chỉ đổi kiểu cửa sổ khi người dùng bấm nút thu nhỏ của app.
 pub fn minimize_to_tray() -> bool {
     unsafe {
@@ -232,7 +267,6 @@ pub fn minimize_to_tray() -> bool {
         let style = GetWindowLongW(h, GWL_EXSTYLE);
         ShowWindow(h, SW_HIDE);
         SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_APPWINDOW) | WS_EX_TOOLWINDOW);
-        ShowWindow(h, SW_SHOWMINNOACTIVE);
         true
     }
 }
@@ -328,6 +362,10 @@ unsafe extern "system" fn wnd_proc(h: Hwnd, msg: u32, w: usize, l: isize) -> isi
         // paints it with the light system frame colour in screenshots when
         // it gets WM_PAINT. Erasing to black keeps the dark UI consistent.
         WM_PAINT | WM_ERASEBKGND => 1,
+        WM_DESTROY => {
+            PostQuitMessage(0);
+            0
+        }
         _ => {
             let taskbar = RegisterWindowMessageW(wide("TaskbarCreated").as_ptr());
             if msg == taskbar {

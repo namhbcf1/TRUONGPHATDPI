@@ -15,22 +15,40 @@
 </form>
 <div id="notice" role="alert"></div>
 <section id="dashboard" style="clear:both">
-<div class="bar"><h1>Sổ lỗi ứng dụng</h1><div class="space"></div><select id="days" aria-label="Khoảng thời gian"><option value="1">24 giờ qua</option><option value="7" selected>7 ngày qua</option><option value="30">30 ngày qua</option></select><button id="reload" class="primary">Làm mới</button></div>
+<div class="bar"><h1>Sổ lỗi ứng dụng</h1><div class="space"></div><div id="tabs" hidden><button id="tab-issues" class="primary">Sổ lỗi</button> <button id="tab-hw">Phần cứng &amp; Quạt</button></div><select id="days" aria-label="Khoảng thời gian"><option value="1">24 giờ qua</option><option value="7" selected>7 ngày qua</option><option value="30">30 ngày qua</option></select><button id="reload" class="primary">Làm mới</button></div>
 <div class="muted" id="sync"></div>
+<div id="view-issues">
 <div class="metrics"><div>Báo cáo<strong id="total"></strong></div><div>Nhóm chưa xử lý<strong id="pending"></strong></div><div>Lỗi tái diễn<strong id="again"></strong></div><div>Xu hướng theo ngày · UTC+7<div id="graph"></div></div></div>
-<div class="controls"><input type="search" id="search" placeholder="Mã lỗi, dòng máy, Windows…" aria-label="Tìm lỗi"><select id="ver" aria-label="Phiên bản"></select><select id="os" aria-label="Windows"></select><select id="model" aria-label="Dòng máy"></select><select id="status" aria-label="Trạng thái"><option value="">Mọi trạng thái</option></select><button id="clear">Xóa bộ lọc</button></div>
+<div class="controls"><input type="search" id="search" placeholder="Mã lỗi, dòng máy, CPU, VGA, RAM, SSD, main…" aria-label="Tìm lỗi"><select id="ver" aria-label="Phiên bản"></select><select id="os" aria-label="Windows"></select><select id="model" aria-label="Dòng máy"></select><select id="cpu" aria-label="CPU"></select><select id="gpu" aria-label="VGA / GPU"></select><select id="board" aria-label="Mainboard"></select><select id="status" aria-label="Trạng thái"><option value="">Mọi trạng thái</option></select><button id="clear">Xóa bộ lọc</button></div>
 <div class="grid"><section class="panel"><div class="bar"><h2>Nhóm sự cố</h2><div class="space"></div><select id="sort" aria-label="Sắp xếp"><option value="n">Nhiều nhất</option><option value="last">Mới nhất</option></select></div><div id="list"></div></section><aside class="panel" id="detail"></aside></div>
+</div>
+<div id="view-hw" hidden>
+<div class="controls"><input type="search" id="hw-search" placeholder="Lọc theo dòng máy, main, EC, CPU, GPU…"><select id="hw-mode"><option value="">Mọi chế độ quạt</option><option value="msi-ec-single">MSI EC 1 quạt</option><option value="msi-ec-dual">MSI EC 2 quạt</option><option value="lhm-pwm">SuperIO / GPU PWM</option><option value="wmi-asus">ASUS WMI</option><option value="wmi-lenovo">Lenovo WMI</option><option value="pawnio-missing">Thiếu PawnIO</option><option value="readonly">Chỉ đọc (cần profile)</option></select></div>
+<section class="panel"><div id="hw-list"></div></section>
+<section class="panel" style="margin-top:18px">
+<h2>Profile quạt từ xa (MSI EC)</h2>
+<p class="muted">App tự tải danh sách này từ <code>/v1/fan-profiles</code> để hỗ trợ thêm dòng máy MSI mới mà không cần build lại EXE.</p>
+<div class="controls">
+<input id="pf-board" placeholder="Main (vd MS-1585)">
+<input id="pf-fw" placeholder="Prefix FW (vd 1585)">
+<input id="pf-label" placeholder="Tên dòng máy (vd MSI Katana 15)">
+<select id="pf-dual"><option value="0">1 quạt EC</option><option value="1">2 quạt EC</option></select>
+<button id="pf-save" class="primary">Lưu profile</button>
+</div>
+<div id="pf-list"></div>
+</section>
+</div>
 <p class="muted" style="margin-top:18px">Số liệu tính theo báo cáo, không đếm máy duy nhất. Dữ liệu do máy khách gửi, cần xác minh trước khi sửa. Tự làm mới mỗi 60 giây.</p>
 </section></main>
 <script>
 const $=id=>document.getElementById(id)
-const labels={panic:"Ứng dụng gặp panic",startup:"Không mở được ứng dụng",admin:"Thiếu quyền quản trị",driver:"Không nạp được WinDivert",dns:"Bộ lọc DNS dừng hoặc không mở được",engine_start:"Không khởi động được DPI",engine_exit:"DPI dừng bất thường",engine_recovery:"Không khôi phục được DPI",mic:"Không mở được mic",mic_stream:"Lỗi luồng thu mic",output_stream:"Lỗi luồng phát âm thanh",denoise:"Không nạp được bộ lọc âm",speaker:"Lỗi chia loa",cable:"Không mở được bộ cài VB-CABLE",fan:"Lỗi điều khiển quạt",update_check:"Lỗi kiểm tra phiên bản",update_download:"Không tải được bản mới",update_apply:"Không khởi chạy được cập nhật",test:"Báo cáo thử"}
-const states={open:"Mới",working:"Đang xử lý",fixed:"Đã sửa",again:"Tái diễn"}
-const tips={panic:"Đối chiếu dòng mã với đúng phiên bản. Dòng mã có thể thuộc thư viện phụ thuộc.",driver:"Kiểm tra chữ ký driver và nhật ký dịch vụ Windows trên máy thử.",fan:"Kiểm tra mẫu máy, phiên bản firmware và kết nối bộ điều khiển trước khi thử lại.",dns:"Thử lại trên cùng bản Windows và kiểm tra kết nối DNS.",test:"Đường gửi báo cáo đã hoạt động. Đây là sự kiện kiểm tra.",denoise:"Kiểm tra khả năng tải mô hình và bộ nhớ khi bật lọc âm."}
-let token="",data=[],selected="",busy=false
-const stamp=(t,time=false)=>new Date(t*1000)[token||time?"toLocaleString":"toLocaleDateString"]("vi-VN",{timeZone:"Asia/Ho_Chi_Minh"})
+const labels={panic:"Ứng dụng gặp panic",startup:"Không mở được ứng dụng",admin:"Thiếu quyền quản trị",driver:"Không nạp được WinDivert",dns:"Bộ lọc DNS dừng hoặc không mở được",engine_start:"Không khởi động được DPI",engine_exit:"DPI dừng bất thường",engine_recovery:"Không khôi phục được DPI",mic:"Không mở được mic",mic_stream:"Lỗi luồng thu mic",output_stream:"Lỗi luồng phát âm thanh",denoise:"Không nạp được bộ lọc âm",speaker:"Lỗi chia loa",cable:"Không mở được bộ cài VB-CABLE",fan:"Lỗi điều khiển quạt",heartbeat:"Nhịp kiểm tra phần cứng",update_check:"Lỗi kiểm tra phiên bản",update_download:"Không tải được bản mới",update_apply:"Không khởi chạy được cập nhật",test:"Báo cáo thử"}
+const states={open:"Mới",working:"Đang xử lý",fixed:"✓ Đã sửa",again:"Tái diễn"}
+const tips={panic:"Đối chiếu dòng mã với đúng phiên bản. Dòng mã có thể thuộc thư viện phụ thuộc.",driver:"Kiểm tra chữ ký driver và nhật ký dịch vụ Windows trên máy thử.",fan:"Kiểm tra mẫu máy, mainboard, phiên bản EC firmware và kết nối bộ điều khiển trước khi thử lại.",heartbeat:"Gói kiểm tra phần cứng định kỳ (chứa model, main, CPU, GPU, RAM, SSD, EC firmware, nhiệt độ & RPM).",dns:"Thử lại trên cùng bản Windows và kiểm tra kết nối DNS.",test:"Đường gửi báo cáo đã hoạt động. Đây là sự kiện kiểm tra.",denoise:"Kiểm tra khả năng tải mô hình và bộ nhớ khi bật lọc âm."}
+let token="",data=[],hwData=[],profilesData=[],view="issues",selected="",busy=false
+const stamp=(t)=>new Date(t*1000).toLocaleString("vi-VN",{timeZone:"Asia/Ho_Chi_Minh"})
 const node=(tag,text,cl="")=>{let n=document.createElement(tag);n.textContent=text;n.className=cl;return n}
-const options=(id,title,field)=>{const el=$(id),old=el.value;el.replaceChildren(new Option(title,""));for(const v of [...new Set(data.map(r=>String(r[field])))].sort())el.add(new Option(v,v));el.value=old;if(el.selectedIndex<0)el.selectedIndex=0}
+const options=(id,title,field)=>{const el=$(id),old=el.value;el.replaceChildren(new Option(title,""));for(const v of [...new Set(data.map(r=>String(r[field]||"")).filter(Boolean))].sort())el.add(new Option(v,v));el.value=old;if(el.selectedIndex<0)el.selectedIndex=0}
 for(const [k,v] of Object.entries(states))$("status").add(new Option(v,k))
 async function api(path,body){
  const r=await fetch(path,{method:body?"POST":"GET",headers:{"Authorization":"Bearer "+token,"Content-Type":"application/json"},body:body?JSON.stringify(body):undefined})
@@ -43,27 +61,43 @@ async function load(){
  try{
  const response=await api((token?"/api/summary":"/api/overview")+"?days="+$("days").value)
  data=response.rows;if(token)$("login").hidden=true
- $("manage").hidden=!!token;$("logout").hidden=$("model").hidden=!token
- $("sync").textContent="Cập nhật lúc "+stamp(Date.now()/1000,true)+" · UTC+7"
+ $("manage").hidden=!!token;$("logout").hidden=$("tabs").hidden=!token
+ if(token){const [hw,pf]=await Promise.all([api("/api/hardware?days="+$("days").value),api("/v1/fan-profiles")]);hwData=hw.rows||[];profilesData=pf.profiles||[]}
+ $("sync").textContent="Cập nhật lúc "+stamp(Date.now()/1000)+" · UTC+7"
  $("notice").textContent=response.truncated?"Đang hiển thị 5.000 dòng tổng hợp mới nhất. Hãy chọn khoảng ngắn hơn.":""
- options("ver","Mọi phiên bản","version");options("model","Mọi dòng máy","model");options("os","Mọi bản Windows","build");render()
+ options("ver","Mọi phiên bản","version");options("model","Mọi dòng máy","model");options("cpu","Mọi CPU","cpu");options("gpu","Mọi GPU","gpu");options("board","Mọi mainboard","board");options("os","Mọi bản Windows","build");render();renderHw()
  }catch(e){if(!$("login").hidden)token="";$("notice").textContent=e.message}finally{busy=false;$("reload").disabled=false}
+}
+const match=(r,key)=>{
+ if($("ver").value&&r.version!==$("ver").value||$("os").value&&String(r.build)!==$("os").value)return false
+ if(($("model").value&&r.model!==$("model").value)||($("cpu").value&&(r.cpu||"")!==$("cpu").value)||($("gpu").value&&(r.gpu||"")!==$("gpu").value)||($("board").value&&(r.board||"")!==$("board").value))return false
+ return [r.code,labels[r.code],r.model,r.cpu,r.gpu,r.ram,r.ssd,r.board,r.detail,r.build,r.line].join(" ").toLowerCase().includes(key)
 }
 function render(){
  let groups=new Map(),trend={},key=$("search").value.trim().toLowerCase()
  for(const r of data){
- if($("ver").value&&r.version!==$("ver").value||$("model").value&&r.model!==$("model").value||$("os").value&&String(r.build)!==$ ("os").value)continue
- if(![r.code,labels[r.code],r.model,r.build,r.line].join(" ").toLowerCase().includes(key))continue
+ if(!match(r,key))continue
  const id=[r.code,r.line,r.version,token?"":r.state].join("/")
- let g=groups.get(id)||{...r,id,n:0,models:new Map()}
+ let g=groups.get(id)||{...r,id,n:0,specs:new Map(),details:new Map(),models:new Set()}
  g.n+=r.n;g.last=Math.max(g.last,r.last);g.first=Math.min(g.first,r.first)
  if(r.state==="again")g.state="again"
- const m=r.model+" · Windows "+r.build
- g.models.set(m,(g.models.get(m)||0)+r.n);groups.set(id,g)
+ if(r.model)g.models.add(r.model)
+ if(r.detail)g.details.set(r.detail,(g.details.get(r.detail)||0)+r.n)
+ const lines=[
+  r.board?"Main: "+r.board:"",
+  r.cpu?"CPU: "+r.cpu:"",
+  r.gpu?"VGA: "+r.gpu:"",
+  [r.ram?"RAM: "+r.ram:"",r.ssd?"SSD: "+r.ssd:""].filter(Boolean).join(" · "),
+  [r.ec_fw?"EC: "+r.ec_fw:"",r.fan_mode?"Quạt: "+r.fan_mode:""].filter(Boolean).join(" · ")
+ ].filter(Boolean)
+ const hw=lines.join(" | ")
+ const sk=r.model+" · Win "+r.build+"\n"+hw
+ const cur=g.specs.get(sk)||{title:r.model+" · Windows "+r.build,lines,n:0}
+ cur.n+=r.n;g.specs.set(sk,cur);groups.set(id,g)
  }
  let arr=[...groups.values()].filter(g=>!$("status").value||$("status").value===g.state).sort((a,b)=>b[$("sort").value]-a[$("sort").value])
  const ids=new Set(arr.map(r=>r.id))
- for(const r of data)if(ids.has([r.code,r.line,r.version,token?"":r.state].join("/"))&&(!$("model").value||r.model===$("model").value)&&(!$("os").value||String(r.build)===$("os").value)&&[r.code,labels[r.code],r.model,r.build,r.line].join(" ").toLowerCase().includes(key))trend[r.day]=(trend[r.day]||0)+r.n
+ for(const r of data)if(ids.has([r.code,r.line,r.version,token?"":r.state].join("/"))&&match(r,key))trend[r.day]=(trend[r.day]||0)+r.n
  $("total").textContent=arr.reduce((a,g)=>a+g.n,0)
  $("pending").textContent=arr.filter(g=>g.state!=="fixed"&&g.code!=="test").length
  $("again").textContent=arr.filter(g=>g.state==="again"&&g.code!=="test").length
@@ -76,27 +110,73 @@ function render(){
  if(!arr.length){list.append(node("p",data.length?"Không có báo cáo khớp bộ lọc.":"Chưa nhận được báo cáo trong khoảng này."));detail.append(node("h2","Kiểm tra kết nối"),node("p","Trong app, mở Chẩn đoán và báo lỗi, bật tự động gửi và bấm Gửi báo cáo thử."));return}
  const g=arr.find(x=>x.id===selected)||arr[0];selected=g.id
  for(const x of arr){
- let b=node("button","","row"+(x===g?" active":"")),title=node("div",labels[x.code],"space")
- title.append(node("small","v"+x.version+" · "+stamp(x.last)))
+ let b=node("button","","row"+(x===g?" active":"")),title=node("div",labels[x.code]||x.code,"space")
+ const modelPreview=[...x.models].slice(0,2).join(", ")+(x.models.size>2?" +"+(x.models.size-2):"")
+ title.append(node("small","v"+x.version+(modelPreview?" · "+modelPreview:"")+" · "+stamp(x.last)))
+ const topDetail=[...x.details.keys()][0]
+ if(topDetail)title.append(node("small","↳ "+topDetail))
  b.append(title,node("span",states[x.state],"tag "+x.state),node("b",String(x.n)))
  b.onclick=()=>{selected=x.id;render();if(innerWidth<800)detail.scrollIntoView({behavior:"smooth"})};list.append(b)
  }
- detail.append(node("code",g.code+" / v"+g.version+(g.line?" / dòng "+g.line:"")),node("h2",labels[g.code]),node("p",tips[g.code]||"So sánh các dòng máy và phiên bản bị ảnh hưởng, sau đó thử tái hiện lỗi trên máy thử."),node("p","Đầu tiên · "+stamp(g.first),"muted"),node("p","Gần nhất · "+stamp(g.last),"muted"),node("label","Trạng thái nhóm trên toàn bộ dòng máy"))
+ detail.append(node("code",g.code+" / v"+g.version+(g.line?" / dòng "+g.line:"")),node("h2",labels[g.code]||g.code),node("p",tips[g.code]||"So sánh các dòng máy, cấu hình và phiên bản bị ảnh hưởng, sau đó thử tái hiện lỗi trên máy thử."),node("p","Đầu tiên · "+stamp(g.first),"muted"),node("p","Gần nhất · "+stamp(g.last),"muted"),node("label","Trạng thái nhóm trên toàn bộ dòng máy"))
  const select=node("select","");select.setAttribute("aria-label","Sửa trạng thái")
  for(const [k,v] of Object.entries(states))if(k!=="again"||g.state===k)select.add(new Option(v,k))
  select.value=g.state
  select.onchange=async()=>{select.disabled=true;try{await api("/api/state",{code:g.code,line:g.line,version:g.version,state:select.value});await load()}catch(e){$("notice").textContent=e.message;select.value=g.state}finally{select.disabled=false}}
  if(token)detail.append(select)
  else detail.lastChild.remove()
- detail.append(node("h2",token?"Dòng máy trong bộ lọc":"Hệ điều hành"))
- for(const [m,n] of [...g.models].sort((a,b)=>b[1]-a[1])){const line=node("div","","row");line.append(node("span",m,"space"),node("b",n));detail.append(line)}
+ if(g.details.size){
+  detail.append(node("h2","Chi tiết lỗi ("+g.details.size+")"))
+  for(const [msg,cnt] of [...g.details.entries()].sort((a,b)=>b[1]-a[1])){
+   const line=node("div","","row"),info=node("code",msg,"space")
+   line.append(info,node("b",String(cnt)));detail.append(line)
+  }
+ }
+ detail.append(node("h2","Cấu hình máy bị ảnh hưởng ("+g.specs.size+")"))
+ for(const item of [...g.specs.values()].sort((a,b)=>b.n-a.n)){
+ const line=node("div","","row"),info=node("div",item.title,"space")
+ for(const ln of item.lines)info.append(node("small",ln))
+ line.append(info,node("b",String(item.n)));detail.append(line)
+ }
 }
 $("manage").onclick=()=>{$("login").hidden=!$("login").hidden;if(!$("login").hidden)$("key").focus()}
 $("login").onsubmit=e=>{e.preventDefault();if(busy)return;token=$("key").value.trim();$("key").value="";load()}
 $("logout").onclick=()=>{token="";location.reload()}
 $("reload").onclick=$("days").onchange=load
-for(const id of ["ver","os","model","status","sort","search"])$(id).oninput=render
-$("clear").onclick=()=>{for(const id of ["ver","os","model","status","search"])$(id).value="";render()}
+for(const id of ["ver","os","model","cpu","gpu","board","status","sort","search"])$(id).oninput=render
+$("hw-search").oninput=$("hw-mode").oninput=renderHw
+$("tab-issues").onclick=()=>{view="issues";$("view-issues").hidden=false;$("view-hw").hidden=true;$("tab-issues").className="primary";$("tab-hw").className=""}
+$("tab-hw").onclick=()=>{view="hw";$("view-issues").hidden=true;$("view-hw").hidden=false;$("tab-hw").className="primary";$("tab-issues").className="";renderHw()}
+function renderHw(){
+ const list=$("hw-list");list.replaceChildren()
+ const key=$("hw-search").value.trim().toLowerCase(),mode=$("hw-mode").value
+ const rows=hwData.filter(r=>(!mode||r.fan_mode===mode)&&[r.model,r.board,r.cpu,r.gpu,r.ram,r.ec_fw,r.fan_mode].join(" ").toLowerCase().includes(key))
+ if(!rows.length){list.append(node("p","Chưa có dữ liệu phần cứng khớp bộ lọc.","muted"));return}
+ for(const r of rows){
+  const box=node("div","","row"),info=node("div",r.model+" · Main: "+(r.board||"—"),"space")
+  const specs=[r.cpu,r.gpu,r.ram,r.ssd?"SSD "+r.ssd:"",r.ec_fw?"EC "+r.ec_fw:"",r.fan_mode||""].filter(Boolean).join(" · ")
+  const metrics=[r.avg_cpu_temp?"CPU TB "+r.avg_cpu_temp+"°C (đỉnh "+r.max_cpu_temp+"°C)":"",r.avg_gpu_temp?"GPU TB "+r.avg_gpu_temp+"°C (đỉnh "+r.max_gpu_temp+"°C)":"",r.avg_rpm?"Quạt TB "+r.avg_rpm+" RPM (đỉnh "+r.max_rpm+" RPM)":""].filter(Boolean).join(" · ")
+  info.append(node("small",specs))
+  if(metrics)info.append(node("small",metrics))
+  box.append(info,node("span",r.fan_mode||"chưa quét","tag"),node("b",String(r.n)))
+  list.append(box)
+ }
+ const pfList=$("pf-list");pfList.replaceChildren()
+ if(!profilesData.length){pfList.append(node("p","Chưa có profile từ xa nào.","muted"))}
+ else for(const p of profilesData){
+  const row=node("div","","row"),info=node("div",p.board+" · "+p.label,"space")
+  info.append(node("small","FW "+p.fw_prefix+" · "+(p.dual_fan?"2 quạt EC":"1 quạt EC")))
+  row.append(info);pfList.append(row)
+ }
+}
+$("pf-save").onclick=async()=>{
+ const board=$("pf-board").value.trim(),fw_prefix=$("pf-fw").value.trim(),label=$("pf-label").value.trim(),dual_fan=Number($("pf-dual").value)
+ if(!board||!fw_prefix||!label){$("notice").textContent="Nhập đủ Mainboard, Prefix FW và Tên dòng máy.";return}
+ $("pf-save").disabled=true
+ try{await api("/api/fan-profiles",{board,fw_prefix,label,mode_reg:212,boost_reg:152,dual_fan});$("pf-board").value=$("pf-fw").value=$("pf-label").value="";await load()}
+ catch(e){$("notice").textContent=e.message}finally{$("pf-save").disabled=false}
+}
+$("clear").onclick=()=>{for(const id of ["ver","os","model","cpu","gpu","board","status","search"])$(id).value="";render()}
 setInterval(()=>{if(!document.hidden&&!$("dashboard").hidden&&document.activeElement.tagName!=="SELECT")load()},60000)
 load()
 </script></html>

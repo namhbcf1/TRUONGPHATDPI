@@ -112,15 +112,15 @@ impl Report {
         let no_dns = fails.iter().any(|r| r.state == State::NoDns);
         let tls = fails.iter().any(|r| r.state == State::TlsFail);
         let why = if poisoned {
-            "DNS bị đầu độc — bấm TẮT rồi BẬT lại"
+            "DNS bị đầu độc: bấm TẮT rồi BẬT lại"
         } else if no_dns {
             "không phân giải được tên miền"
         } else if tls {
-            "TCP/TLS bị chặn — kiểm tra app đã BẬT"
+            "TCP/TLS bị chặn: kiểm tra app đã BẬT"
         } else {
             "có tên miền không vào được"
         };
-        format!("Lỗi {} tên miền — {}", fails.len(), why)
+        format!("Lỗi {} tên miền: {}", fails.len(), why)
     }
 
     /// Chi tiet nhieu dong de hien trong hop thoai.
@@ -140,7 +140,7 @@ impl Report {
         } else {
             s.push_str("Các tên miền KHÔNG vào được:\n");
             for r in &fails {
-                s.push_str(&format!("  • {}\n      {:?}: {}\n", r.domain, r.state, r.detail));
+                s.push_str(&format!("  - {}\n      {:?}: {}\n", r.domain, r.state, r.detail));
             }
             s.push('\n');
             if fails.iter().any(|r| r.state == State::DnsPoisoned) {
@@ -259,7 +259,7 @@ fn check_one(domain: &'static str, group: Group, note: &'static str) -> DomainRo
             group,
             state: State::DnsPoisoned,
             ip,
-            detail: "trả về loopback — ISP đầu độc DNS".into(),
+            detail: "trả về loopback (ISP đầu độc DNS)".into(),
         };
     }
 

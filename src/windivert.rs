@@ -39,10 +39,13 @@ type FnRecv = unsafe extern "C" fn(*mut c_void, *mut c_void, u32, *mut u32, *mut
 type FnSend = unsafe extern "C" fn(*mut c_void, *const c_void, u32, *mut u32, *const Address) -> i32;
 type FnClose = unsafe extern "C" fn(*mut c_void) -> i32;
 type FnShutdown = unsafe extern "C" fn(*mut c_void, i32) -> i32;
-type FnCalcChecksums = unsafe extern "C" fn(*mut c_void, u32, *const Address, u64) -> u32;
+type FnCalcChecksums = unsafe extern "C" fn(*mut c_void, u32, *mut Address, u64) -> u32;
 type FnSetParam = unsafe extern "C" fn(*mut c_void, i32, u64) -> i32;
 
 pub const PARAM_QUEUE_LENGTH: i32 = 0;
+pub const PARAM_QUEUE_TIME: i32 = 1;
+pub const PARAM_QUEUE_SIZE: i32 = 2;
+pub const FLAG_IMPOSTOR: u32 = 1 << 19;
 
 /// Thu muc co dinh chua driver (khong bi Windows don nhu %TEMP%).
 pub fn stable_driver_dir() -> PathBuf {
@@ -132,6 +135,16 @@ impl WinDivertLib {
         }
     }
 
+    pub fn global() -> Result<&'static WinDivertLib, String> {
+        static GLOBAL_LIB: std::sync::OnceLock<WinDivertLib> = std::sync::OnceLock::new();
+        if let Some(lib) = GLOBAL_LIB.get() {
+            return Ok(lib);
+        }
+        let lib = Self::load()?;
+        let _ = GLOBAL_LIB.set(lib);
+        Ok(GLOBAL_LIB.get().expect("GLOBAL_LIB initialized"))
+    }
+
     pub fn open_stream(&self, filter: &str) -> Result<Handle, String> {
         let c = CString::new(filter).map_err(|e| e.to_string())?;
         let h = unsafe { (self.open)(c.as_ptr(), WINDIVERT_LAYER_NETWORK, 0, 0) };
@@ -142,10 +155,15 @@ impl WinDivertLib {
         Ok(Handle { raw: h })
     }
 
-    pub fn recalculate_checksums(&self, packet: &mut [u8], addr: &Address) {
+    pub fn recalculate_checksums(&self, packet: &mut [u8], addr: &mut Address) {
         if let Some(f) = self.calc_checksums {
             unsafe {
-                (f)(packet.as_mut_ptr() as *mut c_void, packet.len() as u32, addr, 0);
+                (f)(
+                    packet.as_mut_ptr() as *mut c_void,
+                    packet.len() as u32,
+                    addr as *mut Address,
+                    0,
+                );
             }
         }
     }
@@ -184,7 +202,9 @@ impl<'a> Stream<'a> {
         let handle = lib.open_stream(filter)?;
         if let Some(sp) = lib.set_param {
             unsafe {
-                (sp)(handle.raw, PARAM_QUEUE_LENGTH, 8192);
+                (sp)(handle.raw, PARAM_QUEUE_LENGTH, 16384);
+                (sp)(handle.raw, PARAM_QUEUE_TIME, 2000);
+                (sp)(handle.raw, PARAM_QUEUE_SIZE, 33_554_432);
             }
         }
         Ok(Self { lib, handle })
@@ -226,7 +246,7 @@ impl<'a> Stream<'a> {
         Ok(())
     }
 
-    pub fn recalculate_checksums(&self, packet: &mut [u8], addr: &Address) {
+    pub fn recalculate_checksums(&self, packet: &mut [u8], addr: &mut Address) {
         self.lib.recalculate_checksums(packet, addr);
     }
 

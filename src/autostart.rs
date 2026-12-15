@@ -139,21 +139,11 @@ pub fn status() -> Status {
     }
 }
 
-/// Cài auto-start. Trả về mô tả cách đã dùng.
+/// Cài auto-start: bắt buộc Scheduled Task với quyền cao nhất (HIGHEST).
 pub fn install() -> Result<String, String> {
-    // Ưu tiên Scheduled Task: chạy sẵn admin, không UAC mỗi lần đăng nhập.
-    match install_task() {
-        Ok(()) => {
-            let _ = remove_run_key(); // tránh chạy 2 lần
-            Ok("Scheduled Task (ONLOGON, quyền cao nhất — không hiện UAC)".into())
-        }
-        Err(e) => {
-            crate::elevate::log(&format!("autostart: task loi ({e}) -> dung Run key"));
-            install_run_key()?;
-            let _ = remove_task();
-            Ok("HKCU\\...\\Run (sẽ hiện UAC một lần khi tự bật engine)".into())
-        }
-    }
+    install_task()?;
+    let _ = remove_run_key(); // tránh chạy trùng bản không có quyền admin
+    Ok("Scheduled Task (ONLOGON, quyền cao nhất, không hiện UAC)".into())
 }
 
 pub fn uninstall() -> Result<(), String> {
@@ -210,6 +200,15 @@ pub fn repair_if_needed() {
     }
 
     if run_key_present() {
+        if crate::elevate::is_admin() {
+            if let Err(e) = install_task() {
+                crate::elevate::log(&format!("autostart: nang cap Run key len Task loi: {e}"));
+            } else {
+                let _ = remove_run_key();
+                crate::elevate::log("autostart: da nang cap Run key len Scheduled Task HIGHEST");
+                return;
+            }
+        }
         if let Some(cmd) = run_key_command() {
             if !cmd.contains(&want) {
                 crate::elevate::log(&format!(

@@ -4,6 +4,11 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.1.6] — 2026-12-13
+
+- Gửi kèm cấu hình máy (`model`, `board`, `cpu`, `gpu`, `ram`, `ec_fw`, `fan_mode`, nhiệt độ, RPM) trong báo lỗi và nhịp `heartbeat` lên Cloudflare, kèm tab **Phần cứng & Quạt** và quản lý profile từ xa.
+- Mở rộng điều khiển quạt: hỗ trợ MSI EC 1 & 2 quạt, WMI cho ASUS & Lenovo, đồng bộ profile từ xa, và đường cong quạt theo nhiệt độ có hysteresis.
+
 ## [1.1.5] — 2026-12-13
 
 - Sửa lỗi nối mẫu có thể gây rè mic, làm mượt âm lượng và dùng chung bộ lọc cho nghe thử và phát trực tiếp.

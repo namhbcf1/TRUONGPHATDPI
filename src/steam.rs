@@ -121,7 +121,7 @@ fn launch(exe: &std::path::Path) -> Result<(), String> {
 ///     nối lại được sau vài chục giây, và người dùng không bị mất cửa sổ.
 pub fn restart(on_progress: impl Fn(&str)) -> Result<String, String> {
     if is_running() {
-        on_progress("Steam đang chạy — giữ nguyên");
+        on_progress("Steam đang chạy (giữ nguyên)");
         return Ok("Steam đang chạy (không tắt)".to_string());
     }
 

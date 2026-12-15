@@ -9,12 +9,106 @@ on:
 
 permissions:
   contents: write
+  actions: write
 
 jobs:
   windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Don ban phat hanh cu
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Continue'
+          if (Get-Variable -Name PSNativeCommandUseErrorActionPreference -ErrorAction SilentlyContinue) {
+            $PSNativeCommandUseErrorActionPreference = $false
+          }
+          $repo = '${{ github.repository }}'
+          $sha = '${{ github.sha }}'
+          $legacyIds = @(480352949,480447536,480483238,480497063,480506197,480519050,480607569,480626016,480689218,480693284,481650986,481657641,481663913,481746701,481825231,481946719,482917087)
+          $verRe = '^v?(1\.1\.[6-9]|1\.2\.\d+|1\.3\.[0-2])$'
+
+          $rawReleases = gh api --paginate --slurp "/repos/$repo/releases?per_page=100" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $rawReleases) {
+            $relPages = ($rawReleases -join "`n") | ConvertFrom-Json
+            foreach ($page in @($relPages)) {
+              if ($null -eq $page) { continue }
+              foreach ($r in @($page)) {
+                if ($null -eq $r) { continue }
+                $id = [long]$r.id
+                $tag = [string]$r.tag_name
+                $name = [string]$r.name
+                $isTarget = ($legacyIds -contains $id) -or ($tag -match $verRe) -or ($name -match $verRe) -or [string]::IsNullOrWhiteSpace($tag)
+                if ($isTarget) {
+                  $out = gh api -X DELETE "/repos/$repo/releases/$id" 2>&1
+                  if ($LASTEXITCODE -ne 0 -and ($out -notmatch '404|Not Found')) {
+                    Write-Warning "Delete release $id ($tag): $out"
+                  }
+                }
+              }
+            }
+          }
+
+          $tags = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+          foreach ($n in 6..9) { [void]$tags.Add("v1.1.$n") }
+          foreach ($n in 0..9) { [void]$tags.Add("v1.2.$n") }
+          foreach ($n in 0..2) { [void]$tags.Add("v1.3.$n") }
+          $rawTags = gh api --paginate --slurp "/repos/$repo/tags?per_page=100" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $rawTags) {
+            $tagPages = ($rawTags -join "`n") | ConvertFrom-Json
+            foreach ($page in @($tagPages)) {
+              if ($null -eq $page) { continue }
+              foreach ($t in @($page)) {
+                if ($null -ne $t -and ([string]$t.name -match $verRe)) {
+                  [void]$tags.Add([string]$t.name)
+                }
+              }
+            }
+          }
+          foreach ($t in $tags) {
+            $out = gh api -X DELETE "/repos/$repo/git/refs/tags/$t" 2>&1
+            if ($LASTEXITCODE -ne 0 -and ($out -notmatch '404|Not Found|Reference does not exist')) {
+              Write-Warning "Delete tag ref ${t}: $out"
+            }
+          }
+
+          $rawArtifacts = gh api --paginate --slurp "/repos/$repo/actions/artifacts?per_page=100" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $rawArtifacts) {
+            $artPages = ($rawArtifacts -join "`n") | ConvertFrom-Json
+            foreach ($page in @($artPages)) {
+              if ($null -eq $page) { continue }
+              foreach ($a in @($page.artifacts)) {
+                if ($null -eq $a) { continue }
+                if ($a.workflow_run.head_sha -ne $sha) {
+                  $out = gh api -X DELETE "/repos/$repo/actions/artifacts/$($a.id)" 2>&1
+                  if ($LASTEXITCODE -ne 0 -and ($out -notmatch '404|Not Found')) {
+                    Write-Warning "Delete artifact $($a.id): $out"
+                  }
+                }
+              }
+            }
+          }
+
+          $rawRuns = gh api --paginate --slurp "/repos/$repo/actions/runs?per_page=100" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $rawRuns) {
+            $runPages = ($rawRuns -join "`n") | ConvertFrom-Json
+            foreach ($page in @($runPages)) {
+              if ($null -eq $page) { continue }
+              foreach ($run in @($page.workflow_runs)) {
+                if ($null -eq $run) { continue }
+                if ($run.status -eq 'completed' -and $run.head_sha -ne $sha -and $run.head_branch -notmatch '^v1\.(0\.\d+|1\.[0-5])$') {
+                  $out = gh api -X DELETE "/repos/$repo/actions/runs/$($run.id)" 2>&1
+                  if ($LASTEXITCODE -ne 0 -and ($out -notmatch '404|Not Found')) {
+                    Write-Warning "Delete run $($run.id): $out"
+                  }
+                }
+              }
+            }
+          }
+          $global:LASTEXITCODE = 0
 
       # MinGW-w64: linker cho target x86_64-pc-windows-gnu + windres cho icon/version
       - uses: msys2/setup-msys2@v2
@@ -27,6 +121,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-gnu
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
 
       - name: Cau hinh linker
         shell: pwsh

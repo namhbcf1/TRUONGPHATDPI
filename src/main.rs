@@ -22,6 +22,7 @@ mod packet;
 mod session;
 mod steam;
 mod supervisor;
+mod tls_split;
 mod tray;
 mod voice_test;
 mod updater;
@@ -70,6 +71,18 @@ fn run() -> Result<(), String> {
             let f = packet_rewrite_test();
             println!("=== KET LUAN: {} ===", if f == 0 { "PASS" } else { "FAIL" });
             std::process::exit(f);
+        }
+        if a == "--mic-test" {
+            match audio::cli_mic_selftest() {
+                Ok(info) => {
+                    println!("MIC TEST: PASS ({info})");
+                    std::process::exit(0);
+                }
+                Err(e) => {
+                    eprintln!("MIC TEST: FAIL: {e:#}");
+                    std::process::exit(1);
+                }
+            }
         }
         if a == "--run" {
             // Che do headless: bat engine (DoH + SonicDPI), giu song N giay.
@@ -137,6 +150,10 @@ fn run() -> Result<(), String> {
             std::env::set_var("TRUONGPHAT_AUTOSTART", "1");
             std::env::set_var("TRUONGPHAT_AUTOON", "1");
         }
+        if a == "--minimized" {
+            std::env::set_var("TRUONGPHAT_MINIMIZED", "1");
+            std::env::set_var("TRUONGPHAT_PROMO", "0");
+        }
         if a == "--check-update" {
             std::process::exit(check_update());
         }
@@ -178,28 +195,29 @@ fn run() -> Result<(), String> {
         args
     ));
 
-    if !elevate::is_admin() && !args.iter().any(|a| a == "--no-elevate") {
-        elevate::log("startup: chua co admin -> xin quyen");
+    if !elevate::is_admin() {
+        elevate::log("startup: chua co admin -> bat buoc xin quyen UAC");
         if elevate::elevate() {
             elevate::log("startup: da mo ban co quyen admin, thoat ban hien tai");
             return Ok(());
         }
-        // UAC bi tu choi: KHONG thoat im lang — bao ro roi van mo UI.
-        elevate::log("startup: xin quyen THAT BAI (UAC bi tu choi?)");
+        diagnostics::report(diagnostics::Code::Admin);
+        elevate::log("startup: xin quyen THAT BAI -> thoat app");
         elevate::message_box(
-            "Không xin được quyền Administrator.\n\n\
-             App cần quyền này để nạp driver WinDivert.\n\
-             Cách khác: chuột phải file EXE → Run as administrator.",
+            "TRUONGPHATDPI bắt buộc phải chạy với quyền Administrator cao nhất (WinDivert, điều khiển quạt EC).\n\n\
+             Vui lòng bấm Yes ở hộp thoại UAC hoặc chuột phải file EXE -> Run as administrator.",
             "TRUONGPHATDPI",
             true,
         );
+        std::process::exit(1);
     }
 
     // Chi mot ban chay: neu da co (vi du autostart luc dang nhap + nguoi dung
     // mo tay), thoat ban thu hai. Neu khong phai autostart thi bao cho nguoi
     // dung biet, tranh "bam ma khong thay gi".
     let autostart_mode = std::env::var("TRUONGPHAT_AUTOSTART").is_ok();
-    if single_instance_exists() || existing_main_window() {
+    let screenshot_mode = std::env::var_os("TRUONGPHAT_SCREENSHOT").is_some();
+    if !screenshot_mode && (single_instance_exists() || existing_main_window()) {
         elevate::log("single-instance: da co ban chay -> thoat");
         if !autostart_mode {
             elevate::message_box(
@@ -211,16 +229,18 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
-    diagnostics::init();
+    if !screenshot_mode {
+        diagnostics::init();
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            // Trang gỡ chặn DPI cao ~660; app tự nới ra khi mở trang Âm thanh.
-            .with_inner_size([760.0, 660.0])
-            .with_min_inner_size([640.0, 560.0])
+            // Cửa sổ rộng ngang 1020 để các tab chia 2 cột, hạn chế tối đa việc cuộn.
+            .with_inner_size([1020.0, 640.0])
+            .with_min_inner_size([760.0, 540.0])
             .with_resizable(true)
             .with_decorations(false)
             .with_transparent(false)
-            .with_taskbar(true)
+            .with_taskbar(!screenshot_mode)
             .with_title("TRUONGPHATDPI")
             .with_icon(app::window_icon()),
         centered: true,
@@ -228,10 +248,16 @@ fn run() -> Result<(), String> {
     };
 
     // Tự sửa đường dẫn auto-start nếu EXE đã bị di chuyển (chạy nền).
-    std::thread::spawn(|| autostart::repair_if_needed());
+    if !screenshot_mode {
+        std::thread::spawn(|| autostart::repair_if_needed());
+    }
 
     elevate::log("dang tao cua so egui...");
-    let tray = tray::start();
+    let tray = if screenshot_mode {
+        tray::noop()
+    } else {
+        tray::start()
+    };
     eframe::run_native(
         "TRUONGPHATDPI",
         options,
@@ -312,7 +338,7 @@ fn selftest() -> i32 {
         }
     };
 
-    out(format!("TRUONGPHATDPI {} — selftest", env!("CARGO_PKG_VERSION")));
+    out(format!("TRUONGPHATDPI {} | selftest", env!("CARGO_PKG_VERSION")));
     out(format!("admin: {}", elevate::is_admin()));
 
     // 1. Driver
@@ -327,14 +353,10 @@ fn selftest() -> i32 {
         out(format!("    CẢNH BÁO: {w}"));
     }
 
-    // 2. BAT CA PHIEN: DoH (udp/53) + SonicDPI (tcp/443).
-    //
-    // BAI HOC: ban truoc chi chay sonicdpi roi kiem tra DNS -> store van tra
-    // 127.0.0.1 nen selftest LUON FAIL du app that van chay dung. Kiem chung
-    // phai bat dung hai tang ma san pham bat.
+    // 2. BAT CA PHIEN: DoH (udp/53) + TLS Split (tcp/443).
     out(String::new());
-    out("[2] Mở phiên gỡ chặn (DoH udp/53 + SonicDPI tcp/443)".into());
-    let mut session = match crate::session::Session::start() {
+    out("[2] Mở phiên gỡ chặn (DoH udp/53 + TLS Split tcp/443)".into());
+    let session = match crate::session::Session::start() {
         Ok(s) => s,
         Err(e) => {
             out(format!("    LỖI: {e}"));
@@ -344,15 +366,12 @@ fn selftest() -> i32 {
     };
     std::thread::sleep(Duration::from_secs(2));
     let dns_alive = session.dns.is_running();
-    let sup_alive = session.sup.is_running();
-    out(format!("    DoH: {dns_alive}   SonicDPI: {sup_alive}"));
-    if !sup_alive {
-        out("    --- log sonicdpi ---".into());
-        for l in session.sup.tail_log(10).lines() {
-            out(format!("    {l}"));
-        }
+    let tls_alive = session.tls.is_running();
+    out(format!("    DoH: {dns_alive}   TLS Split: {tls_alive}"));
+    if !tls_alive {
+        out(format!("    {}", session.tls.stats.snapshot()));
     }
-    let alive = dns_alive && sup_alive;
+    let alive = dns_alive && tls_alive;
 
     // Xoa cache DNS cua Windows: truoc do no da hoc 127.0.0.1.
     crate::steam::flush_dns();
@@ -426,7 +445,7 @@ fn selftest() -> i32 {
 // ---------------------------------------------------------------------------
 
 fn check_update() -> i32 {
-    println!("TRUONGPHATDPI {} — kiểm tra cập nhật", env!("CARGO_PKG_VERSION"));
+    println!("TRUONGPHATDPI {} | kiểm tra cập nhật", env!("CARGO_PKG_VERSION"));
     println!("repo: {}", updater::REPO);
     match updater::check(Duration::from_secs(12)) {
         Ok(Some(r)) => {
@@ -457,7 +476,7 @@ fn check_update() -> i32 {
 fn run_engine(seconds: u64) -> i32 {
     println!("=== TRUONGPHATDPI headless run ===");
     println!("admin: {}", crate::elevate::is_admin());
-    let mut session = match crate::session::Session::start() {
+    let session = match crate::session::Session::start() {
         Ok(s) => s,
         Err(e) => {
             eprintln!("LỖI: {e}");
@@ -465,21 +484,24 @@ fn run_engine(seconds: u64) -> i32 {
         }
     };
     crate::steam::flush_dns();
-    println!("engine BẬT (DoH + SonicDPI). Giữ {} giây.", if seconds == 0 { "vô hạn".into() } else { seconds.to_string() });
-    println!("profile: {}", crate::supervisor::work_dir().join("steam.toml").display());
+    println!("engine BẬT (DoH + TLS Split). Giữ {} giây.", if seconds == 0 { "vô hạn".into() } else { seconds.to_string() });
+    println!("tls_filter: {}", crate::tls_split::TLS_FILTER);
 
     let mut elapsed = 0u64;
     while seconds == 0 || elapsed < seconds {
         std::thread::sleep(Duration::from_secs(1));
         elapsed += 1;
         if !session.is_alive() {
-            eprintln!("engine đã tắt sau {elapsed}s — kiểm tra {}", crate::supervisor::work_dir().display());
-            println!("{}", session.sup.tail_log(15));
+            eprintln!(
+                "engine đã tắt sau {elapsed}s ({} | {})",
+                session.dns.stats.snapshot(),
+                session.tls.stats.snapshot()
+            );
             session.stop();
             return 1;
         }
         if seconds > 0 && elapsed % 5 == 0 {
-            println!("  [{elapsed}s] {}", session.dns.stats.snapshot());
+            println!("  [{elapsed}s] {} | {}", session.dns.stats.snapshot(), session.tls.stats.snapshot());
         }
     }
     println!("engine TẮT.");
@@ -501,7 +523,7 @@ fn probe(domain: &str) -> i32 {
     let list: Vec<String> = addrs.iter().map(|a| a.ip().to_string()).collect();
     println!("{domain} -> {}", list.join(", "));
     if list.iter().any(|ip| ip.starts_with("127.")) {
-        println!("  ! DNS trả loopback — đang bị đầu độc (engine chưa bật?)");
+        println!("  ! DNS trả loopback (engine chưa bật?)");
     }
     match https_probe(domain, Duration::from_secs(15)) {
         Ok((code, line)) => {

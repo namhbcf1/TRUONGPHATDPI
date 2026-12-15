@@ -59,6 +59,7 @@ fn main() {
     println!("cargo:rerun-if-changed=assets/WinDivert.dll");
     println!("cargo:rerun-if-changed=assets/WinDivert64.sys");
     println!("cargo:rerun-if-changed=assets/steam.toml");
+    println!("cargo:rerun-if-changed=assets/fan-engine/Bridge.exe");
 }
 
 fn find_windres() -> Option<PathBuf> {

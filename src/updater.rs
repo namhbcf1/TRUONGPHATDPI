@@ -14,9 +14,11 @@
 //!
 //! KHÔNG thêm crate HTTP: dùng đúng rustls như `doh.rs` để EXE không phình.
 
-use std::io::{Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::net::ToSocketAddrs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use rustls::pki_types::ServerName;
@@ -27,6 +29,12 @@ pub const REPO: &str = "namhbcf1/TRUONGPHATDPI";
 /// Tên file EXE trong mỗi Release.
 const ASSET_HINT: &str = ".exe";
 
+#[derive(Default)]
+pub struct DownloadProgress {
+    pub downloaded: AtomicU64,
+    pub total: AtomicU64,
+}
+
 #[derive(Clone, Debug)]
 pub struct Release {
     pub tag: String,
@@ -35,14 +43,17 @@ pub struct Release {
     pub notes: String,
 }
 
-pub(crate) fn tls_config() -> std::sync::Arc<ClientConfig> {
-    let mut roots = RootCertStore::empty();
-    roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    std::sync::Arc::new(
-        ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    )
+pub(crate) fn tls_config() -> Arc<ClientConfig> {
+    static TLS_CFG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+    Arc::clone(TLS_CFG.get_or_init(|| {
+        let mut roots = RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        Arc::new(
+            ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        )
+    }))
 }
 
 /// GET https://host/path, theo redirect (tối đa 6 hop).
@@ -87,18 +98,17 @@ fn split_url(url: &str) -> Result<(String, u16, String), String> {
     Ok((host, port, path.to_string()))
 }
 
-fn http_once(
+fn open_tls_get(
     host: &str,
     port: u16,
     path: &str,
-    timeout: Duration,
-) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    connect_timeout: Duration,
+    io_timeout: Duration,
+) -> Result<StreamOwned<ClientConnection, std::net::TcpStream>, String> {
     let sn = ServerName::try_from(host.to_string()).map_err(|e| e.to_string())?;
     let conn = ClientConnection::new(tls_config(), sn).map_err(|e| e.to_string())?;
 
     let mut last_err = String::from("không phân giải được tên miền");
-    // `host:port` KHÔNG parse được trực tiếp thành SocketAddr khi host là tên
-    // miền (lỗi "invalid socket address syntax") — phải phân giải trước.
     let addrs: Vec<std::net::SocketAddr> = match (host, port).to_socket_addrs() {
         Ok(a) => a.collect(),
         Err(e) => return Err(format!("DNS {host}: {e}")),
@@ -112,7 +122,7 @@ fn http_once(
 
     let mut sock = None;
     for addr in &ordered {
-        match std::net::TcpStream::connect_timeout(addr, timeout) {
+        match std::net::TcpStream::connect_timeout(addr, connect_timeout) {
             Ok(s) => {
                 sock = Some(s);
                 break;
@@ -121,8 +131,8 @@ fn http_once(
         }
     }
     let sock = sock.ok_or(last_err)?;
-    sock.set_read_timeout(Some(timeout)).ok();
-    sock.set_write_timeout(Some(timeout)).ok();
+    sock.set_read_timeout(Some(io_timeout)).ok();
+    sock.set_write_timeout(Some(io_timeout)).ok();
 
     let mut tls = StreamOwned::new(conn, sock);
     let req = format!(
@@ -133,6 +143,50 @@ fn http_once(
     );
     tls.write_all(req.as_bytes()).map_err(|e| format!("ghi: {e}"))?;
     tls.flush().ok();
+    Ok(tls)
+}
+
+fn parse_http_head(head_bytes: &[u8]) -> Result<(u16, Vec<(String, String)>), String> {
+    let head = String::from_utf8_lossy(head_bytes);
+    let mut lines = head.lines();
+    let status_line = lines.next().unwrap_or("");
+    let status: u16 = status_line
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| format!("status không đọc được ({status_line})"))?;
+    let mut headers = Vec::new();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
+        }
+    }
+    Ok((status, headers))
+}
+
+fn resolve_redirect(host: &str, headers: &[(String, String)]) -> Result<String, String> {
+    let loc = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        .map(|(_, v)| v.clone())
+        .ok_or_else(|| "redirect thiếu Location".to_string())?;
+    Ok(if loc.starts_with("http") {
+        loc
+    } else if let Some(rest) = loc.strip_prefix('/') {
+        format!("https://{host}{rest}")
+    } else {
+        format!("https://{host}/{loc}")
+    })
+}
+
+fn http_once(
+    host: &str,
+    port: u16,
+    path: &str,
+    timeout: Duration,
+) -> Result<(u16, Vec<(String, String)>, Vec<u8>), String> {
+    let conn_timeout = timeout.min(Duration::from_secs(8));
+    let mut tls = open_tls_get(host, port, path, conn_timeout, timeout)?;
 
     let mut raw = Vec::with_capacity(8192);
     let mut buf = [0u8; 8192];
@@ -156,22 +210,8 @@ fn http_once(
         .windows(4)
         .position(|w| w == b"\r\n\r\n")
         .ok_or_else(|| "phản hồi HTTP không hợp lệ".to_string())?;
-    let head = String::from_utf8_lossy(&raw[..idx]).to_string();
+    let (status, headers) = parse_http_head(&raw[..idx])?;
     let body_raw = raw[idx + 4..].to_vec();
-
-    let mut lines = head.lines();
-    let status_line = lines.next().unwrap_or("");
-    let status: u16 = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .ok_or_else(|| format!("status không đọc được ({status_line})"))?;
-    let mut headers = Vec::new();
-    for l in lines {
-        if let Some((k, v)) = l.split_once(':') {
-            headers.push((k.trim().to_string(), v.trim().to_string()));
-        }
-    }
     let chunked = headers.iter().any(|(k, v)| {
         k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
     });
@@ -224,8 +264,50 @@ fn is_newer(latest: &[u32], current: &[u32]) -> bool {
     false
 }
 
+/// Kiểm tra phiên bản mới qua redirect của github.com (không bị giới hạn 60 req/giờ như api.github.com).
+fn check_via_redirect(timeout: Duration) -> Result<Option<Release>, String> {
+    let path = format!("/{REPO}/releases/latest");
+    let (status, headers, _body) = http_once("github.com", 443, &path, timeout)?;
+    if status == 404 {
+        return Ok(None);
+    }
+    if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+        return Err(format!("github.com redirect trả HTTP {status}"));
+    }
+    let loc = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("location"))
+        .map(|(_, v)| v.as_str())
+        .ok_or_else(|| "redirect thiếu Location".to_string())?;
+    let tag = loc
+        .rsplit("/tag/")
+        .next()
+        .map(|s| s.split(['?', '#']).next().unwrap_or("").trim())
+        .unwrap_or("")
+        .to_string();
+    if tag.is_empty() || tag == loc {
+        return Ok(None);
+    }
+    let current = parse_version(env!("CARGO_PKG_VERSION"));
+    let latest = parse_version(&tag);
+    if !is_newer(&latest, &current) {
+        return Ok(None);
+    }
+    let asset_url = format!("https://github.com/{REPO}/releases/download/{tag}/TRUONGPHATDPI.exe");
+    Ok(Some(Release {
+        tag,
+        asset_url,
+        asset_size: 0,
+        notes: String::new(),
+    }))
+}
+
 /// Hoi GitHub xem có bản mới không. `Ok(None)` = đang là mới nhất.
+/// Ưu tiên redirect của github.com (không dính rate-limit 403), dự phòng api.github.com.
 pub fn check(timeout: Duration) -> Result<Option<Release>, String> {
+    if let Ok(res) = check_via_redirect(timeout) {
+        return Ok(res);
+    }
     let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
     let (status, body) = https_get(&url, timeout)?;
     if status == 404 {
@@ -289,81 +371,252 @@ pub fn update_dir() -> PathBuf {
     PathBuf::from(base).join("TRUONGPHATTOOL").join("update")
 }
 
-/// Tải asset về thư mục update. Trả đường dẫn file mới.
-pub fn download(rel: &Release, timeout: Duration) -> Result<PathBuf, String> {
+/// Tải asset kiểu stream thẳng ra đĩa kèm tiến trình trực tiếp.
+pub fn download_with_progress(rel: &Release, progress: &DownloadProgress) -> Result<PathBuf, String> {
     let dir = update_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("tạo {}: {e}", dir.display()))?;
     let name = format!("TRUONGPHATDPI-{}.exe", rel.tag.trim_start_matches(['v', 'V']));
-    let dst = dir.join(name);
+    let dst = dir.join(&name);
+    let tmp = dir.join(format!("{name}.tmp"));
 
-    let (status, body) = https_get(&rel.asset_url, timeout)?;
-    if status != 200 {
-        return Err(format!("tải EXE: HTTP {status}"));
+    progress.downloaded.store(0, Ordering::Relaxed);
+    progress.total.store(rel.asset_size, Ordering::Relaxed);
+
+    let mut current = rel.asset_url.clone();
+    for _ in 0..6 {
+        let (host, port, path) = split_url(&current)?;
+        let mut tls = open_tls_get(&host, port, &path, Duration::from_secs(8), Duration::from_secs(20))?;
+
+        let mut head_buf = Vec::with_capacity(4096);
+        let mut chunk = [0u8; 4096];
+        let mut split_at = None;
+        while split_at.is_none() {
+            let n = tls.read(&mut chunk).map_err(|e| format!("đọc header: {e}"))?;
+            if n == 0 {
+                return Err("phản hồi HTTP đóng sớm".into());
+            }
+            head_buf.extend_from_slice(&chunk[..n]);
+            if let Some(pos) = head_buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                split_at = Some(pos);
+            } else if head_buf.len() > 64 * 1024 {
+                return Err("HTTP header quá lớn".into());
+            }
+        }
+        let idx = split_at.unwrap();
+        let (status, headers) = parse_http_head(&head_buf[..idx])?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            current = resolve_redirect(&host, &headers)?;
+            continue;
+        }
+        if status != 200 {
+            return Err(format!("tải EXE: HTTP {status}"));
+        }
+
+        let is_chunked = headers.iter().any(|(k, v)| {
+            k.eq_ignore_ascii_case("transfer-encoding") && v.to_ascii_lowercase().contains("chunked")
+        });
+        if is_chunked {
+            drop(tls);
+            let (st, body) = https_get(&current, Duration::from_secs(180))?;
+            if st != 200 {
+                return Err(format!("tải EXE: HTTP {st}"));
+            }
+            if body.len() < 1_000_000 {
+                return Err(format!("file tải về quá nhỏ ({} byte)", body.len()));
+            }
+            if rel.asset_size > 0 && (body.len() as u64) != rel.asset_size {
+                return Err(format!(
+                    "file tải về không đủ dung lượng ({}/{} byte)",
+                    body.len(),
+                    rel.asset_size
+                ));
+            }
+            if body.len() < 64 || &body[0..2] != b"MZ" {
+                return Err("file tải về không phải EXE (thiếu header MZ)".into());
+            }
+            progress.total.store(body.len() as u64, Ordering::Relaxed);
+            progress.downloaded.store(body.len() as u64, Ordering::Relaxed);
+            std::fs::write(&tmp, &body).map_err(|e| format!("ghi {}: {e}", tmp.display()))?;
+            let _ = std::fs::remove_file(&dst);
+            std::fs::rename(&tmp, &dst).map_err(|e| format!("đổi tên {}: {e}", dst.display()))?;
+            return Ok(dst);
+        }
+
+        let content_len = headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+            .and_then(|(_, v)| v.trim().parse::<u64>().ok());
+        let expected = content_len
+            .or((rel.asset_size > 0).then_some(rel.asset_size))
+            .unwrap_or(0);
+        progress.total.store(expected, Ordering::Relaxed);
+        progress.downloaded.store(0, Ordering::Relaxed);
+
+        let file = std::fs::File::create(&tmp).map_err(|e| format!("tạo {}: {e}", tmp.display()))?;
+        let mut writer = BufWriter::with_capacity(128 * 1024, file);
+        let mut written: u64 = 0;
+        let mut first_two = [0u8; 2];
+        let mut first_len = 0usize;
+
+        let write_res = (|| -> Result<(), String> {
+            let initial = &head_buf[idx + 4..];
+            if !initial.is_empty() {
+                for &b in initial.iter().take(2 - first_len) {
+                    first_two[first_len] = b;
+                    first_len += 1;
+                }
+                writer
+                    .write_all(initial)
+                    .map_err(|e| format!("ghi file: {e}"))?;
+                written += initial.len() as u64;
+                progress
+                    .downloaded
+                    .fetch_add(initial.len() as u64, Ordering::Relaxed);
+            }
+
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match tls.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        let slice = &buf[..n];
+                        if first_len < 2 {
+                            for &b in slice.iter().take(2 - first_len) {
+                                first_two[first_len] = b;
+                                first_len += 1;
+                            }
+                        }
+                        writer
+                            .write_all(slice)
+                            .map_err(|e| format!("ghi file: {e}"))?;
+                        written += n as u64;
+                        progress.downloaded.fetch_add(n as u64, Ordering::Relaxed);
+                    }
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::UnexpectedEof
+                            && expected > 0
+                            && written == expected =>
+                    {
+                        break;
+                    }
+                    Err(e) => return Err(format!("tải EXE: {e}")),
+                }
+            }
+            writer.flush().map_err(|e| format!("flush file: {e}"))?;
+            Ok(())
+        })();
+
+        drop(writer);
+        if let Err(e) = write_res {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+        if written < 1_000_000 {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("file tải về quá nhỏ ({written} byte)"));
+        }
+        if expected > 0 && written != expected {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!(
+                "file tải về không đủ dung lượng ({written}/{expected} byte)"
+            ));
+        }
+        if first_len < 2 || &first_two != b"MZ" {
+            let _ = std::fs::remove_file(&tmp);
+            return Err("file tải về không phải EXE (thiếu header MZ)".into());
+        }
+
+        let _ = std::fs::remove_file(&dst);
+        std::fs::rename(&tmp, &dst).map_err(|e| format!("đổi tên {}: {e}", dst.display()))?;
+        return Ok(dst);
     }
-    if body.len() < 1_000_000 {
-        return Err(format!("file tải về quá nhỏ ({} byte)", body.len()));
-    }
-    // Kiểm tra header PE: tránh trường hợp tải phải trang lỗi HTML mà vẫn
-    // ghi đè EXE (app sẽ không mở lại được).
-    if body.len() < 64 || &body[0..2] != b"MZ" {
-        return Err("file tải về không phải EXE (thiếu header MZ)".into());
-    }
-    std::fs::write(&dst, &body).map_err(|e| format!("ghi {}: {e}", dst.display()))?;
-    Ok(dst)
+
+    Err("quá nhiều redirect".into())
 }
 
-/// Thay EXE đang chạy bằng `new_exe` rồi mở lại. Hàm này KHÔNG trả về khi
-/// thành công (process::exit), vì app phải nhường file cho script.
-pub fn install_and_restart(new_exe: &Path) -> Result<(), String> {
+/// Tải asset về thư mục update. Trả đường dẫn file mới.
+#[allow(dead_code)]
+pub fn download(rel: &Release, _timeout: Duration) -> Result<PathBuf, String> {
+    download_with_progress(rel, &DownloadProgress::default())
+}
+
+fn ps_escape(s: &str) -> String {
+    s.replace('\'', "''")
+}
+
+fn build_ps_script(app: &Path, new_exe: &Path, pid: u32, start_minimized: bool) -> String {
+    let app_esc = ps_escape(&app.display().to_string());
+    let new_esc = ps_escape(&new_exe.display().to_string());
+    let launch = if start_minimized {
+        "Start-Process -FilePath $app -ArgumentList '--minimized'"
+    } else {
+        "Start-Process -FilePath $app"
+    };
+    format!(
+        "\u{FEFF}$ErrorActionPreference = 'SilentlyContinue'\r\n\
+         $app = '{app_esc}'\r\n\
+         $new = '{new_esc}'\r\n\
+         Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue\r\n\
+         $moved = $false\r\n\
+         for ($i = 0; $i -lt 25; $i++) {{\r\n\
+         \x20 Move-Item -LiteralPath $app -Destination \"$app.bak\" -Force -ErrorAction SilentlyContinue\r\n\
+         \x20 if (-not (Test-Path -LiteralPath $app)) {{ $moved = $true; break }}\r\n\
+         \x20 Start-Sleep -Milliseconds 150\r\n\
+         }}\r\n\
+         if ($moved) {{\r\n\
+         \x20 Copy-Item -LiteralPath $new -Destination $app -Force -ErrorAction SilentlyContinue\r\n\
+         \x20 if (Test-Path -LiteralPath $app) {{\r\n\
+         \x20   Remove-Item -LiteralPath $new -Force -ErrorAction SilentlyContinue\r\n\
+         \x20   Remove-Item -LiteralPath \"$app.bak\" -Force -ErrorAction SilentlyContinue\r\n\
+         \x20   {launch}\r\n\
+         \x20 }} else {{\r\n\
+         \x20   Move-Item -LiteralPath \"$app.bak\" -Destination $app -Force -ErrorAction SilentlyContinue\r\n\
+         \x20 }}\r\n\
+         }}\r\n\
+         Remove-Item -LiteralPath $MyInvocation.MyCommand.Path -Force -ErrorAction SilentlyContinue\r\n"
+    )
+}
+
+/// Thay EXE đang chạy bằng `new_exe` rồi mở lại (tùy chọn giữ ở khay hệ thống).
+pub fn install_and_restart_ext(new_exe: &Path, start_minimized: bool) -> Result<(), String> {
     let current = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let dir = update_dir();
     std::fs::create_dir_all(&dir).ok();
-    let script = dir.join("update.cmd");
+    let script = dir.join("update.ps1");
 
-    let q = |p: &Path| format!("\"{}\"", p.display());
-    let body = format!(
-        "@echo off\r\n\
-         setlocal\r\n\
-         set \"APP={app}\"\r\n\
-         set \"NEW={new}\"\r\n\
-         :wait\r\n\
-         tasklist /FI \"PID eq {pid}\" 2>nul | find \"{pid}\" >nul\r\n\
-         if not errorlevel 1 (\r\n\
-         \x20 ping -n 2 127.0.0.1 >nul\r\n\
-         \x20 goto wait\r\n\
-         )\r\n\
-         move /Y \"%APP%\" \"%APP%.bak\" >nul 2>&1\r\n\
-         move /Y \"%NEW%\" \"%APP%\" >nul 2>&1\r\n\
-         if exist \"%APP%\" (\r\n\
-         \x20 del /Q \"%APP%.bak\" >nul 2>&1\r\n\
-         \x20 start \"\" \"%APP%\"\r\n\
-         )\r\n\
-         del /Q \"%~f0\" >nul 2>&1\r\n",
-        app = current.display(),
-        new = new_exe.display(),
-        pid = std::process::id(),
-    );
+    let body = build_ps_script(&current, new_exe, std::process::id(), start_minimized);
     std::fs::write(&script, body).map_err(|e| format!("ghi script: {e}"))?;
-    let _ = q;
 
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", "/MIN"])
+        std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-WindowStyle",
+                "Hidden",
+                "-File",
+            ])
             .arg(&script)
-            .creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS)
+            .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("chạy script: {e}"))?;
     }
     crate::elevate::log(&format!(
-        "update: chuyen sang {} va khoi dong lai",
+        "update: chuyen sang {} (minimized={start_minimized}) va khoi dong lai",
         new_exe.display()
     ));
-    std::thread::sleep(Duration::from_millis(400));
     std::process::exit(0);
+}
+
+/// Thay EXE đang chạy bằng `new_exe` rồi mở lại. Hàm này KHÔNG trả về khi
+/// thành công (process::exit), vì app phải nhường file cho script.
+pub fn install_and_restart(new_exe: &Path) -> Result<(), String> {
+    install_and_restart_ext(new_exe, false)
 }
 
 /// Dọn file `.bak` còn sót lại từ lần cập nhật trước.
@@ -371,5 +624,33 @@ pub fn cleanup_leftovers() {
     if let Ok(exe) = std::env::current_exe() {
         let bak = PathBuf::from(format!("{}.bak", exe.display()));
         let _ = std::fs::remove_file(bak);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_comparison_handles_multi_digit_parts() {
+        assert!(is_newer(&parse_version("v1.3.0"), &parse_version("1.2.9")));
+        assert!(is_newer(&parse_version("v1.2.10"), &parse_version("1.2.9")));
+        assert!(!is_newer(&parse_version("v1.2.9"), &parse_version("1.2.9")));
+        assert!(!is_newer(&parse_version("v1.2.8"), &parse_version("1.2.9")));
+    }
+
+    #[test]
+    fn ps_script_escapes_single_quotes_and_supports_minimized() {
+        let app = Path::new(r"C:\Users\O'Neil\Đồ Chơi\TRUONGPHATDPI.exe");
+        let new_exe = Path::new(r"C:\Users\O'Neil\AppData\Local\TRUONGPHATTOOL\update\TRUONGPHATDPI-1.3.0.exe");
+        let script_min = build_ps_script(app, new_exe, 4242, true);
+        assert!(script_min.starts_with('\u{FEFF}'));
+        assert!(script_min.contains(r"C:\Users\O''Neil\Đồ Chơi\TRUONGPHATDPI.exe"));
+        assert!(script_min.contains("Wait-Process -Id 4242"));
+        assert!(script_min.contains("Start-Process -FilePath $app -ArgumentList '--minimized'"));
+
+        let script_normal = build_ps_script(app, new_exe, 4242, false);
+        assert!(script_normal.contains("Start-Process -FilePath $app\r\n"));
+        assert!(!script_normal.contains("--minimized"));
     }
 }

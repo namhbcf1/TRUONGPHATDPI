@@ -118,12 +118,11 @@ Ok "$exe  ($mb MB)"
 # ---------------------------------------------------------------------------
 Step 4 "Kiem tra ket qua"
 
-$bytes = [System.IO.File]::ReadAllBytes((Resolve-Path $exe))
-$ascii = [System.Text.Encoding]::ASCII.GetString($bytes)
-if ($ascii.Contains("TRUONGPHATCOMPUTER")) { Ok "co version info" } else { Warn "thieu version info" }
+$vi = (Get-Item $exe).VersionInfo
+if ($vi.CompanyName -eq "TRUONGPHATCOMPUTER") { Ok "co version info ($($vi.FileVersion))" } else { Warn "thieu version info" }
 
 # icon + version nam trong .rsrc; chi bao khong co neu thieu han
-if ($bytes.Length -gt 5MB) { Ok "tai nguyen nhung san co ve day du" }
+if ((Get-Item $exe).Length -gt 5MB) { Ok "tai nguyen nhung san co ve day du" }
 
 if ($Selftest) {
     Write-Host ""
