@@ -65,34 +65,28 @@ fn push_stereo_bounded(queue: &ArrayQueue<[f32; 2]>, max_frames: usize, pair: [f
     }
 }
 
-fn apply_gain_and_db(frame: &mut [[f32; 2]], gain_pct: u32) -> f32 {
+fn apply_gain_and_db(frame: &mut [[f32; 2]], gain_pct: u32) -> (f32, f32) {
     if frame.is_empty() {
-        return -90.0;
+        return (-90.0, -90.0);
     }
     let gain = (gain_pct as f32 / 100.0).clamp(0.0, 1.5);
     let mut sum_sq = 0.0_f32;
+    let mut peak = 0.0_f32;
     for sample in frame.iter_mut() {
         let l = sanitize_sample(sample[0] * gain);
         let r = sanitize_sample(sample[1] * gain);
         sample[0] = l;
         sample[1] = r;
         sum_sq += 0.5 * (l * l + r * r);
+        peak = peak.max(l.abs()).max(r.abs());
     }
-    (10.0 * (sum_sq / frame.len() as f32).max(1e-12).log10()).max(-90.0)
+    let rms_db = (10.0 * (sum_sq / frame.len() as f32).max(1e-12).log10()).max(-90.0);
+    let peak_db = (20.0 * peak.max(1e-45).log10()).max(-90.0);
+    (rms_db, peak_db)
 }
 
 fn same_device_name(a: &str, b: &str) -> bool {
-    let a_t = a.trim();
-    let b_t = b.trim();
-    if a_t.is_empty() || b_t.is_empty() {
-        return false;
-    }
-    if a_t.eq_ignore_ascii_case(b_t) {
-        return true;
-    }
-    let ka = crate::audio::normalize_device_key(a_t);
-    let kb = crate::audio::normalize_device_key(b_t);
-    !ka.is_empty() && ka == kb
+    crate::audio::same_device_name(a, b)
 }
 
 /// Nội suy tuyến tính + chỉnh tốc độ vi sai tránh lệch đồng hồ (giống audio.rs).
@@ -265,7 +259,10 @@ impl Sink {
                     ));
                 }
                 if self.heal_fails == 5 {
-                    crate::diagnostics::OUT_ERROR.store(true, Ordering::Relaxed);
+                    crate::diagnostics::flag_output_stream_error(format!(
+                        "speaker sink heal ({}): {err}",
+                        self.name
+                    ));
                 }
             }
         }
@@ -312,16 +309,22 @@ struct OpenedOutput {
 
 pub struct SpeakerMeters {
     pub level_db: AtomicU32,
+    pub peak_db: AtomicU32,
     pub gain_pct: AtomicU32,
     pub health: AtomicU32,
+    pub src_rate: AtomicU32,
+    pub src_channels: AtomicU32,
 }
 
 impl Default for SpeakerMeters {
     fn default() -> Self {
         Self {
             level_db: AtomicU32::new((-90.0_f32).to_bits()),
+            peak_db: AtomicU32::new((-90.0_f32).to_bits()),
             gain_pct: AtomicU32::new(100),
             health: AtomicU32::new(0),
+            src_rate: AtomicU32::new(0),
+            src_channels: AtomicU32::new(0),
         }
     }
 }
@@ -331,12 +334,32 @@ impl SpeakerMeters {
         f32::from_bits(self.level_db.load(Ordering::Relaxed))
     }
 
+    pub fn peak_db(&self) -> f32 {
+        f32::from_bits(self.peak_db.load(Ordering::Relaxed))
+    }
+
+    pub fn stream_info(&self) -> (u32, u32) {
+        (
+            self.src_rate.load(Ordering::Relaxed),
+            self.src_channels.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn set_gain_pct(&self, pct: u32) {
         self.gain_pct.store(pct.clamp(0, 150), Ordering::Relaxed);
     }
 
     pub fn health_state(&self) -> u32 {
         self.health.load(Ordering::Relaxed)
+    }
+
+    fn store_levels(&self, rms_db: f32, peak_db: f32) {
+        self.level_db.store(rms_db.to_bits(), Ordering::Relaxed);
+        self.peak_db.store(peak_db.to_bits(), Ordering::Relaxed);
+    }
+
+    fn reset_levels(&self) {
+        self.store_levels(-90.0, -90.0);
     }
 }
 
@@ -905,6 +928,7 @@ fn capture_loop(
         ));
     };
     let _com = ComGuard(need_uninit);
+    let _mmcss = crate::audio::MmcssGuard::enter();
 
     let mut lb = match open_loopback_client(source) {
         Ok(lb) => lb,
@@ -913,6 +937,8 @@ fn capture_loop(
             return Err(err);
         }
     };
+    meters.src_rate.store(lb.src_rate, Ordering::Relaxed);
+    meters.src_channels.store(lb.src_ch as u32, Ordering::Relaxed);
     crate::elevate::log(&format!(
         "speaker: loopback started source=\"{source}\" T{} rate={} ch={} bits={} fmt={:?}",
         lb.tier, lb.src_rate, lb.src_ch, lb.src_bits, lb.src_fmt
@@ -942,9 +968,7 @@ fn capture_loop(
             }
             bytes.clear();
             meters.health.store(1, Ordering::Relaxed);
-            meters
-                .level_db
-                .store((-90.0_f32).to_bits(), Ordering::Relaxed);
+            meters.reset_levels();
             crate::elevate::log(&format!(
                 "speaker: loopback read error ({e}), auto-reconnecting \"{source}\""
             ));
@@ -973,6 +997,8 @@ fn capture_loop(
             }
             if let Some(next) = recovered {
                 lb = next;
+                meters.src_rate.store(lb.src_rate, Ordering::Relaxed);
+                meters.src_channels.store(lb.src_ch as u32, Ordering::Relaxed);
                 raw_frame.resize(lb.src_align.max(4), 0);
                 keepalive_buf.resize(((lb.src_rate as usize) / 100).max(1), [0.0_f32; 2]);
                 for sink in sinks.iter_mut() {
@@ -1006,8 +1032,9 @@ fn capture_loop(
             {
                 frame.push(lr);
                 if frame.len() == FRAME {
-                    let db = apply_gain_and_db(&mut frame, meters.gain_pct.load(Ordering::Relaxed));
-                    meters.level_db.store(db.to_bits(), Ordering::Relaxed);
+                    let (rms_db, peak_db) =
+                        apply_gain_and_db(&mut frame, meters.gain_pct.load(Ordering::Relaxed));
+                    meters.store_levels(rms_db, peak_db);
                     heal_sinks(sinks, lb.src_rate, &meters);
                     for sink in sinks.iter_mut() {
                         sink.send(&frame);
@@ -1023,8 +1050,9 @@ fn capture_loop(
         } else {
             let decision = silence.on_idle(now, !frame.is_empty());
             if decision.flush_partial {
-                let db = apply_gain_and_db(&mut frame, meters.gain_pct.load(Ordering::Relaxed));
-                meters.level_db.store(db.to_bits(), Ordering::Relaxed);
+                let (rms_db, peak_db) =
+                    apply_gain_and_db(&mut frame, meters.gain_pct.load(Ordering::Relaxed));
+                meters.store_levels(rms_db, peak_db);
                 for sink in sinks.iter_mut() {
                     sink.send(&frame);
                 }
@@ -1038,9 +1066,7 @@ fn capture_loop(
                 }
             }
             if decision.decay_meter {
-                meters
-                    .level_db
-                    .store((-90.0_f32).to_bits(), Ordering::Relaxed);
+                meters.reset_levels();
             }
             thread::sleep(Duration::from_millis(5));
         }
@@ -1257,7 +1283,9 @@ where
     let reserve = sink_target_frames(config.sample_rate);
     let max_start = (queue.capacity() * 3 / 4).max(1);
     let fade = (config.sample_rate / 500).max(1) as f32;
+    let starve_limit = ((config.sample_rate as usize) * 40 / 1000).max(1);
     let mut playing = false;
+    let mut empty_frames = 0_usize;
     let mut volume = 0.0_f32;
     let mut tail_l = 0.0_f32;
     let mut tail_r = 0.0_f32;
@@ -1267,17 +1295,22 @@ where
             let min_frames = reserve.max(data.len() / channels).min(max_start);
             if !playing && queue.len() >= min_frames {
                 playing = true;
+                empty_frames = 0;
                 volume = 0.0;
             }
             for frame in data.chunks_mut(channels) {
                 let (left, right) = if playing {
                     if let Some([l, r]) = queue.pop() {
+                        empty_frames = 0;
                         volume = (volume + 1.0 / fade).min(1.0);
                         tail_l = sanitize_sample(l) * volume;
                         tail_r = sanitize_sample(r) * volume;
                         (tail_l, tail_r)
                     } else {
-                        playing = false;
+                        empty_frames += 1;
+                        if empty_frames >= starve_limit {
+                            playing = false;
+                        }
                         decay_tail(&mut tail_l, &mut tail_r)
                     }
                 } else {

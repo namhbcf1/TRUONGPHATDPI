@@ -1,4 +1,4 @@
-const codes = new Set("panic startup admin driver dns engine_start engine_exit engine_recovery mic mic_stream output_stream denoise speaker cable fan heartbeat update_check update_download update_apply test".split(" "))
+const codes = new Set("panic startup admin driver dns engine_start engine_exit engine_recovery mic mic_stream output_stream denoise speaker cable fan hud heartbeat update_check update_download update_apply test".split(" "))
 const states = new Set(["open","working","fixed"])
 const headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","Referrer-Policy":"no-referrer","Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"}
 function reply(status,data=null){return new Response(data,{status,headers})}
@@ -74,6 +74,15 @@ export async function handle(req,env,page){
  }
  if(ingest){
   const e=await read(req)
+  if(e && typeof e.model==="string" && /^truongphatcom\b/i.test(e.model)){
+   if(env.TPCOM){
+    const h=new Headers({"Content-Type":"application/json"})
+    const ip=req.headers.get("CF-Connecting-IP")
+    if(ip)h.set("CF-Connecting-IP",ip)
+    return env.TPCOM.fetch(new Request(req.url,{method:"POST",headers:h,body:JSON.stringify(e)}))
+   }
+   return reply(204)
+  }
   if(!valid(e,Math.floor(Date.now()/1000)))return reply(400)
   await db.prepare("INSERT OR IGNORE INTO events(id,code,version,build,model,cpu,gpu,ram,board,ssd,ec_fw,fan_mode,cpu_temp,gpu_temp,fan_rpm,detail,at,line) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").bind(e.id,e.code,e.version,e.build,e.model,e.cpu||"",e.gpu||"",e.ram||"",e.board||"",e.ssd||"",e.ec_fw||"",e.fan_mode||"",Number.isInteger(e.cpu_temp)?e.cpu_temp:-1,Number.isInteger(e.gpu_temp)?e.gpu_temp:-1,Number.isInteger(e.fan_rpm)?e.fan_rpm:-1,e.detail||"",e.at,e.line).run()
   return reply(204)

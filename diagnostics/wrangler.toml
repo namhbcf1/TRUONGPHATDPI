@@ -1,10 +1,10 @@
 name = "truongphatdpi-reports"
 main = "worker.mjs"
-compatibility_date = "2026-06-01"
+compatibility_date = "2026-04-01"
 workers_dev = true
 preview_urls = false
 [observability]
-enabled = false
+enabled = true
 [triggers]
 crons = ["15 18 * * *"]
 [[d1_databases]]
@@ -13,8 +13,11 @@ database_name = "truongphatdpi-reports"
 database_id = "7f16c8be-c130-46c2-85b7-7c7e4c8e4b53"
 [[ratelimits]]
 name = "LIMIT"
-namespace_id = "714389"
-simple = { limit = 30, period = 60 }
+namespace_id = "1001"
+simple = { limit = 60, period = 60 }
+[[services]]
+binding = "TPCOM"
+service = "truongphatcom-reports"
 [[rules]]
 type = "Text"
 globs = ["**/*.html"]

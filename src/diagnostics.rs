@@ -14,6 +14,8 @@ use std::{
 const HOST: Option<&str> = Some("truongphatdpi-reports.bangachieu2.workers.dev");
 pub static MIC_ERROR: AtomicBool = AtomicBool::new(false);
 pub static OUT_ERROR: AtomicBool = AtomicBool::new(false);
+static MIC_ERR_DETAIL: Mutex<String> = Mutex::new(String::new());
+static OUT_ERR_DETAIL: Mutex<String> = Mutex::new(String::new());
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static QUEUE: Mutex<Vec<Event>> = Mutex::new(Vec::new());
@@ -463,6 +465,22 @@ pub fn init() {
                 ticks = ticks.saturating_add(1);
                 let mic = MIC_ERROR.swap(false, Ordering::Relaxed);
                 let out = OUT_ERROR.swap(false, Ordering::Relaxed);
+                let mic_detail = if mic {
+                    MIC_ERR_DETAIL
+                        .lock()
+                        .map(|mut s| std::mem::take(&mut *s))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
+                let out_detail = if out {
+                    OUT_ERR_DETAIL
+                        .lock()
+                        .map(|mut s| std::mem::take(&mut *s))
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                };
                 if !ENABLED.load(Ordering::Acquire) {
                     continue;
                 }
@@ -471,10 +489,10 @@ pub fn init() {
                     report(Code::Heartbeat);
                 }
                 if mic {
-                    report(Code::MicStream);
+                    report_detail(Code::MicStream, &mic_detail);
                 }
                 if out {
-                    report(Code::OutputStream);
+                    report_detail(Code::OutputStream, &out_detail);
                 }
             for _ in 0..4 {
                 let event = QUEUE.lock().ok().and_then(|q| q.first().cloned());
@@ -613,6 +631,34 @@ fn sanitize_detail(raw: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     clean.chars().take(240).collect()
+}
+
+pub fn flag_mic_stream_error(detail: impl Into<String>) {
+    let msg = detail.into();
+    if crate::audio::is_user_or_exclusive_audio_err(&msg) {
+        return;
+    }
+    if let Ok(mut slot) = MIC_ERR_DETAIL.lock() {
+        let clean = sanitize_detail(&msg);
+        if !clean.is_empty() {
+            *slot = clean;
+        }
+    }
+    MIC_ERROR.store(true, Ordering::Relaxed);
+}
+
+pub fn flag_output_stream_error(detail: impl Into<String>) {
+    let msg = detail.into();
+    if crate::audio::is_user_or_exclusive_audio_err(&msg) {
+        return;
+    }
+    if let Ok(mut slot) = OUT_ERR_DETAIL.lock() {
+        let clean = sanitize_detail(&msg);
+        if !clean.is_empty() {
+            *slot = clean;
+        }
+    }
+    OUT_ERROR.store(true, Ordering::Relaxed);
 }
 
 pub fn report(code: Code) {
@@ -791,6 +837,39 @@ fn no_serial() {
         combine_mfg_product("To Be Filled By O.E.M.", "B650M Pro RS"),
         "B650M Pro RS"
     );
+}
+
+#[test]
+fn stream_error_flags_ignore_unplug_and_capture_detail() {
+    let _ = MIC_ERROR.swap(false, Ordering::Relaxed);
+    let _ = OUT_ERROR.swap(false, Ordering::Relaxed);
+    if let Ok(mut s) = MIC_ERR_DETAIL.lock() {
+        s.clear();
+    }
+    if let Ok(mut s) = OUT_ERR_DETAIL.lock() {
+        s.clear();
+    }
+
+    flag_mic_stream_error("Windows returned an error: 0x88890004 (device_invalidated)");
+    assert!(!MIC_ERROR.load(Ordering::Relaxed));
+    flag_output_stream_error("Access is denied. (os error -2147024891)");
+    assert!(!OUT_ERROR.load(Ordering::Relaxed));
+
+    flag_mic_stream_error("WASAPI capture read failed: 0x80004005");
+    assert!(MIC_ERROR.swap(false, Ordering::Relaxed));
+    let mic_msg = MIC_ERR_DETAIL
+        .lock()
+        .map(|mut s| std::mem::take(&mut *s))
+        .unwrap();
+    assert!(mic_msg.contains("0x80004005"));
+
+    flag_output_stream_error("CPAL output buffer error: unknown");
+    assert!(OUT_ERROR.swap(false, Ordering::Relaxed));
+    let out_msg = OUT_ERR_DETAIL
+        .lock()
+        .map(|mut s| std::mem::take(&mut *s))
+        .unwrap();
+    assert!(out_msg.contains("CPAL output buffer error"));
 }
 
 #[test]

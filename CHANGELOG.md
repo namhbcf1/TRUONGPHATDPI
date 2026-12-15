@@ -4,6 +4,13 @@ Mọi thay đổi đáng chú ý ghi ở đây. Định dạng theo
 [Keep a Changelog](https://keepachangelog.com/vi/1.1.0/), phiên bản theo
 [SemVer](https://semver.org/lang/vi/).
 
+## [1.3.4] — 2026-12-15
+
+- Đại tu lõi DSP Micro (`VoiceChain`): phân hóa 4 chế độ khử ồn DeepFilterNet 3 (tắt post-filter khi giọng sạch, dập xung gõ phím ở chế độ Bàn phím cơ), thay Pre-AGC gây méo bằng lọc thông cao bậc 2, EQ màu giọng (`Tự nhiên` / `Ấm & Đầy` / `Sáng & Rõ chữ`), cân bằng giọng Compressor + Limiter chống vỡ tiếng, cổng cắt ồn bám LSNR không nuốt chữ, chọn kênh thông minh chống tụt `-6 dB`/ngược pha.
+- Giảm độ trễ WASAPI: ưu tiên `EventsShared` đánh thức tức thì, gắn ưu tiên thời gian thực MMCSS (`Pro Audio`), đánh thức luồng DSP trực tiếp, sửa lỗi khựng 27 ms khi thiếu đệm phát và mở rộng tự động cấp quyền microphone trong Windows Registry.
+- Thêm kiểm âm trực tiếp (`Nghe trực tiếp` + nút `Bỏ lọc (Gốc)` A/B tức thì), đo tín hiệu mic ngay cả khi chưa chạy (`MicInputProbe`), tự chuyển mic dự phòng khi rút USB mic và tự phục hồi khi cắm lại, tùy chọn tự chạy Mic / Chia loa khi mở app, nâng cấp Thu thử 5 giây có sóng âm 96 cột và tự tái xử lý bản thu khi đổi thông số.
+- Thiết kế lại tab Âm thanh chuẩn kỹ thuật Graphite 30 FPS với đồng hồ Peak Hold + báo Clip, thanh mức khử ồn AI (NR dB, Cổng, SNR), thông số luồng thực tế và kèm chi tiết lỗi thực cho `MIC_ERROR` / `OUT_ERROR`.
+
 ## [1.1.6] — 2026-12-13
 
 - Gửi kèm cấu hình máy (`model`, `board`, `cpu`, `gpu`, `ram`, `ec_fw`, `fan_mode`, nhiệt độ, RPM) trong báo lỗi và nhịp `heartbeat` lên Cloudflare, kèm tab **Phần cứng & Quạt** và quản lý profile từ xa.

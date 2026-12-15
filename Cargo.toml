@@ -1,6 +1,6 @@
 [package]
 name = "truongphatdpi"
-version = "1.3.3"
+version = "1.3.4"
 edition = "2021"
 description = "TRUONGPHATDPI - Go chan DPI cho Steam, chia am thanh va dieu khien quat"
 authors = ["TRUONGPHATCOMPUTER"]

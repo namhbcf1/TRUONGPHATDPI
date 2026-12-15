@@ -7,14 +7,17 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use egui::{Color32, FontId, RichText, Rounding, Stroke};
 
-use crate::audio::{self, AudioMeters, AudioSettings, MicPreset, MicRouter, NoiseGate};
+use crate::audio::{
+    self, AudioMeters, AudioSettings, MicChannelMode, MicDspParams, MicInputProbe, MicPreset,
+    MicRouter, NoiseGate, VoiceLeveler, VoiceTone,
+};
 use crate::audio_speaker::Splitter as SpeakerSplitter;
 use crate::domains::{self, Group, Report, State};
 use crate::session::Session;
 use crate::tray::{Tray, TrayEvent};
 use crate::updater;
 use crate::diagnostics::{report, report_detail, Code};
-use crate::voice_test::{CaptureJob, TestPlayer, VoiceTake};
+use crate::voice_test::{CaptureJob, ReprocessJob, TestPlayer, VoiceTake, WAVEFORM_BINS};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -120,6 +123,10 @@ pub struct App {
     mic_start_rx: Option<Receiver<Result<MicRouter, String>>>,
     speaker_start_rx: Option<Receiver<Result<SpeakerSplitter, String>>>,
     audio_meters: Option<std::sync::Arc<AudioMeters>>,
+    mic_input_probe: Option<MicInputProbe>,
+    mic_bypass: bool,
+    mic_monitor_wanted: bool,
+    mic_monitor_only: bool,
     audio_status: String,
     audio_error: String,
     /// Thông báo âm thanh thuộc mục nào — hiện ngay dưới mục đó, không ở cuối trang.
@@ -128,8 +135,12 @@ pub struct App {
     voice_test_job: Option<CaptureJob>,
     voice_test_take: Option<VoiceTake>,
     voice_test_player: Option<TestPlayer>,
+    voice_reprocess_job: Option<ReprocessJob>,
     voice_test_raw: bool,
     voice_test_status: String,
+    peak_mic_in: PeakHold,
+    peak_mic_out: PeakHold,
+    peak_speaker: PeakHold,
     screenshot_out: Option<std::path::PathBuf>,
     screenshot_requested: bool,
 }
@@ -203,6 +214,10 @@ impl App {
             mic_start_rx: None,
             speaker_start_rx: None,
             audio_meters: None,
+            mic_input_probe: None,
+            mic_bypass: false,
+            mic_monitor_wanted: false,
+            mic_monitor_only: false,
             audio_status: String::new(),
             audio_error: String::new(),
             audio_scope: AudioScope::Speaker,
@@ -210,8 +225,12 @@ impl App {
             voice_test_job: None,
             voice_test_take: None,
             voice_test_player: None,
+            voice_reprocess_job: None,
             voice_test_raw: true,
             voice_test_status: "Chưa có bản thu thử".into(),
+            peak_mic_in: PeakHold::default(),
+            peak_mic_out: PeakHold::default(),
+            peak_speaker: PeakHold::default(),
             screenshot_out: std::env::var_os("TRUONGPHAT_SCREENSHOT").map(std::path::PathBuf::from),
             screenshot_requested: false,
         };
@@ -224,6 +243,26 @@ impl App {
             app.auto_on_pending = false;
         } else {
             app.check_updates(false);
+            if app.audio_settings.auto_start_speaker
+                && !app.audio_settings.speaker_source.is_empty()
+                && app
+                    .audio_settings
+                    .speaker_outputs
+                    .iter()
+                    .any(|d| !d.is_empty())
+            {
+                app.start_speaker_audio();
+            }
+            if app.audio_settings.auto_start_mic
+                && !app.audio_settings.microphone.is_empty()
+                && app
+                    .audio_settings
+                    .mic_outputs
+                    .iter()
+                    .any(|d| !d.is_empty())
+            {
+                app.start_mic_audio();
+            }
         }
         app
     }
@@ -437,12 +476,13 @@ impl App {
             return;
         }
 
-        let tip = if self.busy {
-            "TRUONGPHATDPI | đang xử lý"
-        } else if self.is_on() {
-            "TRUONGPHATDPI | ĐANG BẬT (Steam vào được)"
-        } else {
-            "TRUONGPHATDPI | đang tắt"
+        let mic_on = self.mic_router.is_some() && !self.mic_monitor_only;
+        let tip = match (self.busy, self.is_on(), mic_on) {
+            (true, _, _) => "TRUONGPHATDPI | đang xử lý",
+            (false, true, true) => "TRUONGPHATDPI | ĐANG BẬT | Mic AI BẬT",
+            (false, true, false) => "TRUONGPHATDPI | ĐANG BẬT (Steam vào được)",
+            (false, false, true) => "TRUONGPHATDPI | DPI tắt | Mic AI BẬT",
+            (false, false, false) => "TRUONGPHATDPI | đang tắt",
         };
         if self.screenshot_out.is_none() {
             crate::tray::set_tip(tip);
@@ -451,6 +491,10 @@ impl App {
 
     fn quit(&mut self, ctx: &egui::Context) {
         self.exit_requested = true;
+        self.stop_mic_probe();
+        if let Some(job) = self.voice_reprocess_job.take() {
+            job.cancel();
+        }
         self.mic_router.take();
         self.speaker_splitter.take();
         self.voice_test_player.take();
@@ -504,6 +548,10 @@ impl App {
     }
 
     fn apply_update_inner(&mut self, tag: String, path: std::path::PathBuf) {
+        self.stop_mic_probe();
+        if let Some(job) = self.voice_reprocess_job.take() {
+            job.cancel();
+        }
         self.mic_router.take();
         self.speaker_splitter.take();
         self.voice_test_player.take();
@@ -1224,16 +1272,49 @@ impl App {
     }
 }
 
+struct PeakHold {
+    held_db: f32,
+    hold_until: Instant,
+    clip_until: Option<Instant>,
+}
+
+impl Default for PeakHold {
+    fn default() -> Self {
+        Self {
+            held_db: -90.0,
+            hold_until: Instant::now(),
+            clip_until: None,
+        }
+    }
+}
+
+impl PeakHold {
+    fn update(&mut self, peak_db: f32, now: Instant) -> (f32, bool) {
+        if peak_db >= -0.8 {
+            self.clip_until = Some(now + Duration::from_millis(1800));
+        }
+        if peak_db >= self.held_db {
+            self.held_db = peak_db.clamp(-90.0, 0.0);
+            self.hold_until = now + Duration::from_millis(1200);
+        } else if now >= self.hold_until {
+            self.held_db = (self.held_db - 0.6).max(peak_db).max(-90.0);
+        }
+        let clipped = self.clip_until.is_some_and(|until| now < until);
+        if !clipped {
+            self.clip_until = None;
+        }
+        (self.held_db, clipped)
+    }
+
+    fn reset(&mut self) {
+        self.held_db = -90.0;
+        self.hold_until = Instant::now();
+        self.clip_until = None;
+    }
+}
+
 fn same_audio_device(a: &str, b: &str) -> bool {
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let ka = audio::normalize_device_key(a);
-    let kb = audio::normalize_device_key(b);
-    !ka.is_empty() && ka == kb
+    audio::same_device_name(a, b)
 }
 
 fn resolve_device(
@@ -1372,6 +1453,9 @@ impl App {
 
     fn refresh_audio_devices_inner(&mut self, force_rebind: bool) {
         self.last_audio_refresh = Instant::now();
+        if force_rebind {
+            self.stop_mic_probe();
+        }
         let (inputs, outputs, default_mic, default_speaker) = audio::devices();
         let list_changed = inputs != self.audio_inputs || outputs != self.audio_outputs;
         if !list_changed && !force_rebind {
@@ -1381,6 +1465,12 @@ impl App {
             self.audio_inputs = inputs;
             self.audio_outputs = outputs;
         }
+        let prev_mic = self.audio_settings.microphone.clone();
+        let prev_spk = self.audio_settings.speaker_source.clone();
+        let prev_mic_outs = self.audio_settings.mic_outputs.clone();
+        let prev_spk_outs = self.audio_settings.speaker_outputs.clone();
+        let preserve_mic =
+            (self.mic_router.is_some() || self.mic_start_rx.is_some()) && !prev_mic.is_empty();
         if rebind_audio_settings(
             &mut self.audio_settings,
             &self.audio_inputs,
@@ -1388,8 +1478,72 @@ impl App {
             &default_mic,
             &default_speaker,
         ) {
-            self.audio_settings.save();
+            if preserve_mic && !same_audio_device(&self.audio_settings.microphone, &prev_mic) {
+                self.audio_settings.microphone = prev_mic.clone();
+            }
+            if self.audio_settings.microphone != prev_mic
+                || self.audio_settings.speaker_source != prev_spk
+                || self.audio_settings.mic_outputs != prev_mic_outs
+                || self.audio_settings.speaker_outputs != prev_spk_outs
+            {
+                self.audio_settings.save();
+            }
         }
+    }
+
+    fn stop_mic_probe(&mut self) {
+        if let Some(probe) = self.mic_input_probe.take() {
+            probe.stop_async();
+        }
+    }
+
+    fn sync_mic_probe(&mut self) {
+        let should_probe = !self.hidden
+            && self.page == Page::Audio
+            && self.mic_router.is_none()
+            && self.mic_start_rx.is_none()
+            && self.voice_test_job.is_none()
+            && !self.audio_settings.microphone.is_empty();
+        if !should_probe {
+            self.stop_mic_probe();
+            return;
+        }
+        let target_mic = self.audio_settings.microphone.clone();
+        let mode = self.audio_settings.channel_mode;
+        if let Some(probe) = &self.mic_input_probe {
+            if same_audio_device(&probe.mic_name, &target_mic) {
+                probe.set_channel_mode(mode);
+                return;
+            }
+        }
+        self.stop_mic_probe();
+        self.peak_mic_in.reset();
+        self.mic_input_probe = Some(MicInputProbe::start(target_mic, mode));
+    }
+
+    fn resolve_monitor_speaker(&self, active_mic_dests: &[String]) -> Result<String, String> {
+        let candidates: Vec<String> = self
+            .audio_outputs
+            .iter()
+            .filter(|d| {
+                !d.is_empty()
+                    && !crate::cable::destination(d)
+                    && !same_audio_device(d, &self.audio_settings.microphone)
+                    && !active_mic_dests.iter().any(|m| same_audio_device(m, d))
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            return Err(
+                "Không có loa/tai nghe thật nào khác cổng mic để nghe trực tiếp.".into(),
+            );
+        }
+        let preferred = (!self.audio_settings.speaker_source.is_empty()
+            && candidates
+                .iter()
+                .any(|c| same_audio_device(c, &self.audio_settings.speaker_source)))
+        .then_some(self.audio_settings.speaker_source.as_str());
+        audio::pick_real_output_name(preferred, None, &candidates).map_err(|e| format!("{e:#}"))
     }
 
     fn start_mic_audio(&mut self) {
@@ -1437,20 +1591,111 @@ impl App {
                     .into();
             return;
         }
-        if self.mic_start_rx.is_some() || self.mic_router.is_some() {
+        if !self.mic_monitor_only && (self.mic_start_rx.is_some() || self.mic_router.is_some()) {
             return;
         }
+        if self.mic_monitor_only {
+            self.mic_start_rx = None;
+            if let Some(router) = self.mic_router.take() {
+                router.stop_async();
+            }
+            self.audio_meters = None;
+            self.mic_monitor_only = false;
+        }
+        self.stop_mic_probe();
+        self.peak_mic_in.reset();
+        self.peak_mic_out.reset();
         self.audio_error.clear();
-        self.audio_status = "Đang mở mic và nạp model khử ồn…".into();
+        self.audio_status = "Đang mở mic và nạp model khử ồn...".into();
         let microphone = self.audio_settings.microphone.clone();
-        let preset = self.audio_settings.preset;
-        let gain_pct = self.audio_settings.mic_gain_pct;
-        let noise_gate = self.audio_settings.noise_gate;
+        let params: MicDspParams = self.audio_settings.dsp_params(self.mic_bypass);
+        let channel_mode: MicChannelMode = self.audio_settings.channel_mode;
+        let monitor_output = if self.mic_monitor_wanted {
+            match self.resolve_monitor_speaker(&destinations) {
+                Ok(name) => Some(name),
+                Err(_) => {
+                    self.mic_monitor_wanted = false;
+                    None
+                }
+            }
+        } else {
+            None
+        };
         let (tx, rx) = channel();
         self.mic_start_rx = Some(rx);
         std::thread::spawn(move || {
             let result =
-                MicRouter::start(&microphone, &destinations, preset, gain_pct, noise_gate)
+                MicRouter::start(&microphone, &destinations, params, channel_mode, monitor_output)
+                    .map_err(|error| format!("{error:#}"));
+            let _ = tx.send(result);
+        });
+    }
+
+    fn toggle_live_monitor(&mut self) {
+        self.audio_scope = AudioScope::Mic;
+        if self.mic_start_rx.is_some() {
+            if self.mic_monitor_only {
+                self.stop_mic_audio();
+            }
+            return;
+        }
+        if self.mic_router.is_some() {
+            if self.mic_monitor_only {
+                self.stop_mic_audio();
+                self.audio_status = "Đã tắt nghe trực tiếp".into();
+                return;
+            }
+            let next = !self.mic_monitor_wanted;
+            if next {
+                let speaker = match self.resolve_monitor_speaker(&self.audio_settings.mic_outputs) {
+                    Ok(s) => s,
+                    Err(e) => {
+                        self.audio_error = e;
+                        return;
+                    }
+                };
+                if let Some(router) = &self.mic_router {
+                    match router.set_live_monitor(true, Some(&speaker)) {
+                        Ok(()) => {
+                            self.mic_monitor_wanted = true;
+                            self.audio_error.clear();
+                        }
+                        Err(e) => self.audio_error = format!("{e:#}"),
+                    }
+                }
+            } else if let Some(router) = &self.mic_router {
+                let _ = router.set_live_monitor(false, None);
+                self.mic_monitor_wanted = false;
+            }
+            return;
+        }
+
+        if self.audio_settings.microphone.is_empty() {
+            self.audio_error = "Chọn mic nguồn trước.".into();
+            return;
+        }
+        let mon_speaker = match self.resolve_monitor_speaker(&[]) {
+            Ok(s) => s,
+            Err(e) => {
+                self.audio_error = e;
+                return;
+            }
+        };
+        self.stop_mic_probe();
+        self.peak_mic_in.reset();
+        self.peak_mic_out.reset();
+        self.mic_monitor_only = true;
+        self.mic_monitor_wanted = true;
+        self.audio_error.clear();
+        self.audio_status = "Đang bật nghe trực tiếp mic...".into();
+        let microphone = self.audio_settings.microphone.clone();
+        let params = self.audio_settings.dsp_params(self.mic_bypass);
+        let channel_mode = self.audio_settings.channel_mode;
+        let (tx, rx) = channel();
+        self.mic_start_rx = Some(rx);
+        std::thread::spawn(move || {
+            let result =
+                MicRouter::start(&microphone, &[], params, channel_mode, Some(mon_speaker))
                     .map_err(|error| format!("{error:#}"));
             let _ = tx.send(result);
         });
@@ -1464,6 +1709,10 @@ impl App {
             router.stop_async();
         }
         self.audio_meters = None;
+        self.mic_monitor_only = false;
+        self.mic_monitor_wanted = false;
+        self.peak_mic_in.reset();
+        self.peak_mic_out.reset();
         self.audio_scope = AudioScope::Mic;
         self.audio_error.clear();
         self.audio_status = "Mic đã dừng".into();
@@ -1529,6 +1778,7 @@ impl App {
         if let Some(splitter) = self.speaker_splitter.take() {
             splitter.stop_async();
         }
+        self.peak_speaker.reset();
         self.audio_scope = AudioScope::Speaker;
         self.audio_error.clear();
         self.audio_status = "Chia loa đã dừng".into();
@@ -1541,13 +1791,23 @@ impl App {
                     self.mic_start_rx = None;
                     self.audio_scope = AudioScope::Mic;
                     self.audio_error = router.warnings().join(" | ");
+                    self.mic_monitor_wanted = router
+                        .meters
+                        .monitor_enabled
+                        .load(std::sync::atomic::Ordering::Relaxed);
                     self.audio_meters = Some(Arc::clone(&router.meters));
                     self.mic_router = Some(router);
-                    self.audio_status = "Mic đang chạy".into();
+                    self.audio_status = if self.mic_monitor_only {
+                        "Đang nghe trực tiếp mic".into()
+                    } else {
+                        "Mic đang chạy".into()
+                    };
                     self.audio_settings.save();
                 }
                 Ok(Err(error)) => {
                     self.mic_start_rx = None;
+                    self.mic_monitor_only = false;
+                    self.mic_monitor_wanted = false;
                     self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic đã dừng".into();
                     if !audio::is_user_or_exclusive_audio_err(&error) {
@@ -1560,6 +1820,8 @@ impl App {
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     self.mic_start_rx = None;
+                    self.mic_monitor_only = false;
+                    self.mic_monitor_wanted = false;
                     self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic không khởi động được".into();
                     self.audio_error = "Luồng mở mic đã dừng bất ngờ.".into();
@@ -1648,6 +1910,8 @@ impl App {
         let mut mic_device_changed = false;
         let mut speaker_device_changed = false;
         let mut live_changed = false;
+        let mut bypass_changed = false;
+        let mut monitor_toggle = false;
         let mut mic_action = false;
         let mut speaker_action = false;
 
@@ -1669,6 +1933,8 @@ impl App {
                         ui,
                         &mut mic_device_changed,
                         &mut live_changed,
+                        &mut bypass_changed,
+                        &mut monitor_toggle,
                         &mut mic_action,
                     );
                 });
@@ -1686,6 +1952,8 @@ impl App {
                 ui,
                 &mut mic_device_changed,
                 &mut live_changed,
+                &mut bypass_changed,
+                &mut monitor_toggle,
                 &mut mic_action,
             );
             ui.add_space(10.0);
@@ -1695,16 +1963,28 @@ impl App {
         if live_changed {
             self.audio_settings.save();
             if let Some(meters) = &self.audio_meters {
-                meters.set_preset(self.audio_settings.preset);
-                meters.set_gain_pct(self.audio_settings.mic_gain_pct);
-                meters.set_gate(self.audio_settings.noise_gate);
+                meters.apply_dsp_params(
+                    self.audio_settings.dsp_params(self.mic_bypass),
+                    self.audio_settings.channel_mode,
+                );
+            }
+            if let Some(probe) = &self.mic_input_probe {
+                probe.set_channel_mode(self.audio_settings.channel_mode);
             }
             if let Some(splitter) = &self.speaker_splitter {
                 splitter.meters.set_gain_pct(self.audio_settings.speaker_gain_pct);
             }
+            self.trigger_voice_reprocess();
+        }
+        if bypass_changed {
+            if let Some(meters) = &self.audio_meters {
+                meters.set_bypass_denoise(self.mic_bypass);
+            }
+            self.trigger_voice_reprocess();
         }
         if mic_device_changed {
             self.audio_settings.save();
+            self.stop_mic_probe();
             if self.mic_router.is_some() || self.mic_start_rx.is_some() {
                 self.stop_mic_audio();
                 self.audio_scope = AudioScope::Mic;
@@ -1722,8 +2002,13 @@ impl App {
         if refresh {
             self.refresh_audio_devices_inner(true);
         }
+        if monitor_toggle {
+            self.toggle_live_monitor();
+        }
         if mic_action {
-            if self.mic_router.is_some() || self.mic_start_rx.is_some() {
+            let routing =
+                (self.mic_router.is_some() || self.mic_start_rx.is_some()) && !self.mic_monitor_only;
+            if routing {
                 self.stop_mic_audio();
             } else {
                 self.start_mic_audio();
@@ -1736,6 +2021,7 @@ impl App {
                 self.start_speaker_audio();
             }
         }
+        self.sync_mic_probe();
     }
 
     fn draw_speaker_card(
@@ -1758,6 +2044,17 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if toolbar_button(ui, "Làm mới thiết bị") {
                             *refresh = true;
+                        }
+                        if let Some(splitter) = &self.speaker_splitter {
+                            let (rate, ch) = splitter.meters.stream_info();
+                            if rate > 0 {
+                                ui.label(
+                                    RichText::new(fmt_stream_badge(rate, ch, None))
+                                        .size(10.5)
+                                        .monospace()
+                                        .color(FG_MUTE),
+                                );
+                            }
                         }
                     });
                 });
@@ -1810,10 +2107,10 @@ impl App {
                     self.audio_settings.speaker_outputs.push(next_dev);
                     *device_changed = true;
                 }
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [104.0, 22.0],
+                        [98.0, 22.0],
                         egui::Label::new(reg_text("Âm lượng loa", 11.5).color(FG_DIM)),
                     );
                     let mut pct = self.audio_settings.speaker_gain_pct;
@@ -1829,9 +2126,16 @@ impl App {
                         *live_changed = true;
                     }
                 });
-                ui.add_space(10.0);
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(&mut self.audio_settings.auto_start_speaker, "Tự chạy khi mở app")
+                    .changed()
+                {
+                    *live_changed = true;
+                }
+                ui.add_space(6.0);
                 rule(ui);
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     let active = self.speaker_splitter.is_some();
                     let starting = self.speaker_start_rx.is_some();
@@ -1843,7 +2147,7 @@ impl App {
                             _ => ("Đang chia loa", GREEN),
                         }
                     } else if starting {
-                        ("Đang mở loa…", AMBER)
+                        ("Đang mở loa...", AMBER)
                     } else {
                         ("Loa đang tắt", FG_MUTE)
                     };
@@ -1858,21 +2162,26 @@ impl App {
                 });
                 if self.audio_scope == AudioScope::Speaker {
                     if !self.audio_error.is_empty() {
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if self.speaker_splitter.is_some() {
                             warn_note(ui, &self.audio_error);
                         } else {
                             error_note(ui, &self.audio_error);
                         }
                     } else if !self.audio_status.is_empty() {
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
                     }
                 }
-                if let Some(splitter) = &self.speaker_splitter {
-                    ui.add_space(8.0);
-                    db_meter(ui, "Loa", splitter.meters.level_db());
-                }
+                let now = Instant::now();
+                let (rms_db, held_db, clipped, active) = if let Some(splitter) = &self.speaker_splitter {
+                    let (h, c) = self.peak_speaker.update(splitter.meters.peak_db(), now);
+                    (splitter.meters.level_db(), h, c, true)
+                } else {
+                    (-90.0, -90.0, false, false)
+                };
+                ui.add_space(6.0);
+                db_meter_pro(ui, "Loa", rms_db, held_db, clipped, active);
             });
     }
 
@@ -1881,6 +2190,8 @@ impl App {
         ui: &mut egui::Ui,
         device_changed: &mut bool,
         live_changed: &mut bool,
+        bypass_changed: &mut bool,
+        monitor_toggle: &mut bool,
         mic_action: &mut bool,
     ) {
         egui::Frame::none()
@@ -1890,7 +2201,31 @@ impl App {
             .inner_margin(egui::Margin::symmetric(14.0, 12.0))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.label(semi_text("Micro", 13.5).color(FG));
+                ui.horizontal(|ui| {
+                    ui.label(semi_text("Micro", 13.5).color(FG));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let badge = if let Some(meters) = &self.audio_meters {
+                            let (rate, ch, tier) = meters.stream_info();
+                            if rate > 0 {
+                                fmt_stream_badge(rate, ch, Some(tier))
+                            } else {
+                                "WASAPI".to_string()
+                            }
+                        } else if let Some(probe) = &self.mic_input_probe {
+                            let (rate, ch) = probe.format_info();
+                            if probe.failed.load(std::sync::atomic::Ordering::Relaxed) {
+                                "Không mở được mic".to_string()
+                            } else if rate > 0 {
+                                fmt_stream_badge(rate, ch, None)
+                            } else {
+                                "Đang dò mic...".to_string()
+                            }
+                        } else {
+                            "Chưa chạy".to_string()
+                        };
+                        ui.label(RichText::new(badge).size(10.5).monospace().color(FG_MUTE));
+                    });
+                });
                 ui.add_space(6.0);
                 rule(ui);
                 ui.add_space(8.0);
@@ -1901,8 +2236,12 @@ impl App {
                         if toolbar_button(ui, "Xuất mic sang TikTok") {
                             let mic = &mut self.audio_settings.microphone;
                             if mic.is_empty() || crate::cable::source(mic) {
-                                *mic = self.audio_inputs.iter().find(|d| !crate::cable::source(d))
-                                    .cloned().unwrap_or_default();
+                                *mic = self
+                                    .audio_inputs
+                                    .iter()
+                                    .find(|d| !crate::cable::source(d))
+                                    .cloned()
+                                    .unwrap_or_default();
                             }
                             self.audio_settings.mic_outputs = vec![dest.clone()];
                             self.audio_scope = AudioScope::Mic;
@@ -1910,16 +2249,32 @@ impl App {
                             self.audio_status.clear();
                             *device_changed = true;
                         }
-                        ui.label(reg_text("Chọn mic thật rồi Bắt đầu mic. Trong LIVE Studio chọn CABLE Output.", 11.5).color(FG_DIM));
+                        ui.label(
+                            reg_text(
+                                "Chọn mic thật rồi Bắt đầu mic. Trong LIVE Studio chọn CABLE Output.",
+                                11.0,
+                            )
+                            .color(FG_DIM),
+                        );
                     } else if cable.is_some() || capture {
-                        ui.label(reg_text("VB-CABLE thiếu một đầu. Bật cả CABLE Input và CABLE Output rồi làm mới.", 11.5).color(AMBER));
+                        ui.label(
+                            reg_text(
+                                "VB-CABLE thiếu một đầu. Bật cả CABLE Input và CABLE Output rồi làm mới.",
+                                11.0,
+                            )
+                            .color(AMBER),
+                        );
                     } else {
                         if toolbar_button(ui, "Cài VB-CABLE") {
                             self.audio_scope = AudioScope::Mic;
                             self.audio_error.clear();
                             self.audio_status.clear();
                             match crate::cable::install() {
-                                Ok(()) => self.audio_status = "Chọn Install Driver, khởi động lại Windows rồi mở lại app.".into(),
+                                Ok(()) => {
+                                    self.audio_status =
+                                        "Chọn Install Driver, khởi động lại Windows rồi mở lại app."
+                                            .into()
+                                }
                                 Err(e) => {
                                     report(Code::Cable);
                                     self.audio_error = e.to_string();
@@ -1931,10 +2286,13 @@ impl App {
                 });
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.hyperlink_to("VB-CABLE của VB-Audio (vb-cable.com)", "https://www.vb-cable.com/");
+                    ui.hyperlink_to(
+                        "VB-CABLE của VB-Audio (vb-cable.com)",
+                        "https://www.vb-cable.com/",
+                    );
                     ui.small("Bản quyền Donationware. Tối đa 8 cổng đích.");
                 });
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 *device_changed |= audio_combo(
                     ui,
                     "Mic nguồn",
@@ -1967,21 +2325,53 @@ impl App {
                     self.audio_settings.mic_outputs.remove(index);
                     *device_changed = true;
                 }
-                if self.audio_settings.mic_outputs.len() < 8
-                    && add_button(ui, "+ Thêm cổng mic")
+                if self.audio_settings.mic_outputs.len() < 8 && add_button(ui, "+ Thêm cổng mic")
                 {
                     self.audio_settings.mic_outputs.push(String::new());
                     *device_changed = true;
                 }
 
-                ui.add_space(8.0);
+                ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [104.0, 24.0],
-                        egui::Label::new(reg_text("Chế độ khử ồn", 11.5).color(FG_DIM)),
+                        [98.0, 22.0],
+                        egui::Label::new(reg_text("Kênh thu", 11.5).color(FG_DIM)),
+                    );
+                    egui::ComboBox::from_id_salt("audio-mic-channel")
+                        .width(178.0)
+                        .selected_text(
+                            RichText::new(self.audio_settings.channel_mode.name())
+                                .size(12.0)
+                                .color(FG),
+                        )
+                        .show_ui(ui, |ui| {
+                            for mode in [
+                                MicChannelMode::Auto,
+                                MicChannelMode::LeftOnly,
+                                MicChannelMode::RightOnly,
+                                MicChannelMode::SumMono,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.audio_settings.channel_mode,
+                                        mode,
+                                        mode.name(),
+                                    )
+                                    .changed()
+                                {
+                                    *live_changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [98.0, 22.0],
+                        egui::Label::new(reg_text("Khử ồn AI", 11.5).color(FG_DIM)),
                     );
                     egui::ComboBox::from_id_salt("audio-mic-preset")
-                        .width(180.0)
+                        .width(178.0)
                         .selected_text(
                             RichText::new(self.audio_settings.preset.name())
                                 .size(12.0)
@@ -2006,15 +2396,79 @@ impl App {
                                 }
                             }
                         });
+                    if toggle_chip_button(ui, "Bỏ lọc (Gốc)", self.mic_bypass) {
+                        self.mic_bypass = !self.mic_bypass;
+                        *bypass_changed = true;
+                    }
                 });
-                ui.add_space(4.0);
+                ui.add_space(3.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [104.0, 24.0],
+                        [98.0, 22.0],
+                        egui::Label::new(reg_text("Màu giọng", 11.5).color(FG_DIM)),
+                    );
+                    egui::ComboBox::from_id_salt("audio-mic-tone")
+                        .width(178.0)
+                        .selected_text(
+                            RichText::new(self.audio_settings.voice_tone.name())
+                                .size(12.0)
+                                .color(FG),
+                        )
+                        .show_ui(ui, |ui| {
+                            for tone in [VoiceTone::Natural, VoiceTone::Warm, VoiceTone::Bright] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.audio_settings.voice_tone,
+                                        tone,
+                                        tone.name(),
+                                    )
+                                    .changed()
+                                {
+                                    *live_changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [98.0, 22.0],
+                        egui::Label::new(reg_text("Cân bằng giọng", 11.5).color(FG_DIM)),
+                    );
+                    egui::ComboBox::from_id_salt("audio-mic-leveler")
+                        .width(178.0)
+                        .selected_text(
+                            RichText::new(self.audio_settings.voice_leveler.name())
+                                .size(12.0)
+                                .color(FG),
+                        )
+                        .show_ui(ui, |ui| {
+                            for lvl in [
+                                VoiceLeveler::Off,
+                                VoiceLeveler::Gentle,
+                                VoiceLeveler::Broadcast,
+                            ] {
+                                if ui
+                                    .selectable_value(
+                                        &mut self.audio_settings.voice_leveler,
+                                        lvl,
+                                        lvl.name(),
+                                    )
+                                    .changed()
+                                {
+                                    *live_changed = true;
+                                }
+                            }
+                        });
+                });
+                ui.add_space(3.0);
+                ui.horizontal(|ui| {
+                    ui.add_sized(
+                        [98.0, 22.0],
                         egui::Label::new(reg_text("Cắt ồn nền", 11.5).color(FG_DIM)),
                     );
                     egui::ComboBox::from_id_salt("audio-mic-gate")
-                        .width(180.0)
+                        .width(178.0)
                         .selected_text(
                             RichText::new(self.audio_settings.noise_gate.name())
                                 .size(12.0)
@@ -2043,79 +2497,149 @@ impl App {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.add_sized(
-                        [104.0, 22.0],
-                        egui::Label::new(reg_text("Âm lượng mic", 11.5).color(FG_DIM)),
+                        [98.0, 22.0],
+                        egui::Label::new(reg_text("Độ lợi mic", 11.5).color(FG_DIM)),
                     );
-                    let mut pct = self.audio_settings.mic_gain_pct;
+                    let mut gain_db = self.audio_settings.effective_mic_gain_db();
                     if ui
                         .add(
-                            egui::Slider::new(&mut pct, 50..=200)
-                                .suffix("%")
+                            egui::Slider::new(&mut gain_db, -12.0..=20.0)
+                                .step_by(0.5)
+                                .max_decimals(1)
+                                .suffix(" dB")
                                 .show_value(true),
                         )
                         .changed()
                     {
-                        self.audio_settings.mic_gain_pct = pct;
+                        self.audio_settings.set_mic_gain_db(gain_db);
+                        *live_changed = true;
+                    }
+                    if icon_button(ui, "0 dB").clicked() {
+                        self.audio_settings.set_mic_gain_db(0.0);
                         *live_changed = true;
                     }
                 });
+                ui.add_space(4.0);
+                if ui
+                    .checkbox(&mut self.audio_settings.auto_start_mic, "Tự chạy khi mở app")
+                    .changed()
+                {
+                    *live_changed = true;
+                }
 
-                ui.add_space(10.0);
+                ui.add_space(6.0);
                 rule(ui);
-                ui.add_space(10.0);
+                ui.add_space(8.0);
                 ui.horizontal_wrapped(|ui| {
-                    let mic_active = self.mic_router.is_some();
+                    let mic_routing =
+                        (self.mic_router.is_some() || self.mic_start_rx.is_some())
+                            && !self.mic_monitor_only;
                     let mic_starting = self.mic_start_rx.is_some();
                     let (mic_label, mic_color) = if let Some(router) = &self.mic_router {
-                        match router.meters.health_state() {
-                            1 => ("Đang kết nối lại mic...", AMBER),
-                            2 => ("Đang kết nối lại cổng mic...", AMBER),
-                            3 => ("Lỗi mic", RED),
-                            _ => ("Mic đang chạy", GREEN),
+                        if self.mic_monitor_only {
+                            ("Đang nghe trực tiếp", ACCENT)
+                        } else {
+                            match router.meters.health_state() {
+                                1 => ("Đang kết nối lại mic...", AMBER),
+                                2 => ("Đang kết nối lại cổng mic...", AMBER),
+                                3 => ("Lỗi mic", RED),
+                                4 => ("Mic dự phòng (chờ cắm lại)", AMBER),
+                                _ => ("Mic đang chạy", GREEN),
+                            }
                         }
                     } else if mic_starting {
-                        ("Đang mở mic…", AMBER)
+                        ("Đang mở mic...", AMBER)
                     } else {
                         ("Mic đang tắt", FG_MUTE)
                     };
                     status_line(ui, mic_label, mic_color);
-                    if let Some(meters) = &self.audio_meters {
-                        let model_state = meters
-                            .denoise_state
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        match model_state {
-                            1 => status_line(ui, "DeepFilterNet 3", GREEN),
-                            0 => status_line(ui, "Đang nạp model", AMBER),
-                            _ => status_line(ui, "Passthrough (lỗi model)", AMBER),
-                        }
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if mic_active || mic_starting {
+                        if mic_routing {
                             *mic_action = action_button(ui, "Dừng mic", RED);
                         } else {
                             *mic_action = action_button(ui, "Bắt đầu mic", ACCENT_FILL);
                         }
+                        let mon_active = self.mic_monitor_wanted || self.mic_monitor_only;
+                        if toggle_chip_button(ui, "Nghe trực tiếp", mon_active) {
+                            *monitor_toggle = true;
+                        }
                     });
                 });
+                if let Some(meters) = &self.audio_meters {
+                    if meters.health_state() == 4 {
+                        let fallback = meters.active_device();
+                        if !fallback.is_empty() {
+                            ui.add_space(6.0);
+                            warn_note(
+                                ui,
+                                &format!(
+                                    "Mic chính tạm ngắt; đang thu tạm bằng: {fallback} (tự khôi phục khi cắm lại)."
+                                ),
+                            );
+                        }
+                    }
+                }
                 if self.audio_scope == AudioScope::Mic {
                     if !self.audio_error.is_empty() {
-                        ui.add_space(8.0);
+                        ui.add_space(6.0);
                         if self.mic_router.is_some() {
                             warn_note(ui, &self.audio_error);
                         } else {
                             error_note(ui, &self.audio_error);
                         }
                     } else if !self.audio_status.is_empty() {
-                        ui.add_space(6.0);
+                        ui.add_space(4.0);
                         ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
                     }
                 }
+
+                let now = Instant::now();
+                ui.add_space(6.0);
                 if let Some(meters) = &self.audio_meters {
-                    let (input_db, output_db) = meters.mic_levels();
-                    ui.add_space(8.0);
-                    db_meter(ui, "Vào", input_db);
-                    ui.add_space(4.0);
-                    db_meter(ui, "Ra", output_db);
+                    let (in_rms, out_rms) = meters.mic_levels();
+                    let (in_peak, out_peak) = meters.mic_peaks();
+                    let (in_hold, in_clip) = self.peak_mic_in.update(in_peak, now);
+                    let (out_hold, out_clip) = self.peak_mic_out.update(out_peak, now);
+                    let (nr_db, lsnr_db, gate_open) = meters.denoise_telemetry();
+                    let model_state = meters
+                        .denoise_state
+                        .load(std::sync::atomic::Ordering::Relaxed);
+                    db_meter_pro(ui, "Vào", in_rms, in_hold, in_clip, true);
+                    ui.add_space(3.0);
+                    db_meter_pro(ui, "Ra", out_rms, out_hold, out_clip, true);
+                    ui.add_space(5.0);
+                    denoise_strip(
+                        ui,
+                        nr_db,
+                        lsnr_db,
+                        gate_open,
+                        model_state,
+                        self.mic_bypass,
+                        true,
+                    );
+                } else if let Some(job) = &self.voice_test_job {
+                    let (in_rms, in_peak) = job.live_levels();
+                    let (in_hold, in_clip) = self.peak_mic_in.update(in_peak, now);
+                    db_meter_pro(ui, "Vào", in_rms, in_hold, in_clip, true);
+                    ui.add_space(3.0);
+                    db_meter_pro(ui, "Ra", -90.0, -90.0, false, false);
+                    ui.add_space(5.0);
+                    denoise_strip(ui, 0.0, 0.0, false, 1, self.mic_bypass, false);
+                } else if let Some(probe) = &self.mic_input_probe {
+                    let ready = probe.ready.load(std::sync::atomic::Ordering::Relaxed);
+                    let (in_rms, in_peak) = probe.levels();
+                    let (in_hold, in_clip) = self.peak_mic_in.update(in_peak, now);
+                    db_meter_pro(ui, "Vào", in_rms, in_hold, in_clip, ready);
+                    ui.add_space(3.0);
+                    db_meter_pro(ui, "Ra", -90.0, -90.0, false, false);
+                    ui.add_space(5.0);
+                    denoise_strip(ui, 0.0, 0.0, false, 1, self.mic_bypass, false);
+                } else {
+                    db_meter_pro(ui, "Vào", -90.0, -90.0, false, false);
+                    ui.add_space(3.0);
+                    db_meter_pro(ui, "Ra", -90.0, -90.0, false, false);
+                    ui.add_space(5.0);
+                    denoise_strip(ui, 0.0, 0.0, false, 1, self.mic_bypass, false);
                 }
             });
     }
@@ -2140,15 +2664,35 @@ impl App {
             self.voice_test_status = "Chọn mic nguồn trước.".into();
             return;
         }
+        self.stop_mic_probe();
+        if let Some(job) = self.voice_reprocess_job.take() {
+            job.cancel();
+        }
         self.voice_test_player = None;
         self.voice_test_take = None;
-        self.voice_test_status = "Đang thu mic 5 giây, hãy nói bình thường…".into();
+        self.voice_test_status = "Đang thu mic 5 giây, hãy nói bình thường...".into();
+        let params = self.audio_settings.dsp_params(self.mic_bypass);
         self.voice_test_job = Some(CaptureJob::start(
             self.audio_settings.microphone.clone(),
-            self.audio_settings.preset,
-            self.audio_settings.mic_gain_pct,
-            self.audio_settings.noise_gate,
+            params,
+            self.audio_settings.channel_mode,
         ));
+    }
+
+    fn trigger_voice_reprocess(&mut self) {
+        let Some(take) = &self.voice_test_take else {
+            return;
+        };
+        let target_params = self.audio_settings.dsp_params(self.mic_bypass);
+        if take.params == target_params && self.voice_reprocess_job.is_none() {
+            return;
+        }
+        if let Some(job) = self.voice_reprocess_job.take() {
+            job.cancel();
+        }
+        self.voice_reprocess_job =
+            Some(ReprocessJob::start(Arc::clone(&take.raw), target_params));
+        self.voice_test_status = "Đang cập nhật bản sạch theo chỉnh mới...".into();
     }
 
     fn poll_voice_test(&mut self) {
@@ -2157,11 +2701,40 @@ impl App {
             self.voice_test_job = None;
             match result {
                 Ok(take) => {
+                    let nr_db = take.avg_nr_db;
                     self.voice_test_take = Some(take);
-                    self.voice_test_status =
-                        "Đã thu xong. Nghe Raw và Bản sạch để so sánh.".into();
+                    self.voice_test_status = format!(
+                        "Đã thu xong (giảm ồn TB {nr_db:.1} dB). Nghe Raw và Bản sạch để so sánh."
+                    );
+                    self.trigger_voice_reprocess();
                 }
                 Err(error) => self.voice_test_status = format!("{error:#}"),
+            }
+        }
+        let reproc = self
+            .voice_reprocess_job
+            .as_ref()
+            .and_then(ReprocessJob::try_take);
+        if let Some(reproc) = reproc {
+            self.voice_reprocess_job = None;
+            match reproc {
+                Ok(res) => {
+                    if let Some(take) = &mut self.voice_test_take {
+                        if self.voice_test_player.is_some() && !self.voice_test_raw {
+                            self.voice_test_player = None;
+                        }
+                        take.cleaned = res.cleaned;
+                        take.clean_env = res.clean_env;
+                        take.avg_nr_db = res.avg_nr_db;
+                        take.params = res.params;
+                        self.voice_test_status = format!(
+                            "Đã cập nhật bản sạch (giảm ồn TB {:.1} dB).",
+                            take.avg_nr_db
+                        );
+                    }
+                    self.trigger_voice_reprocess();
+                }
+                Err(error) => self.voice_test_status = format!("Lỗi xử lý lại: {error:#}"),
             }
         }
         if self
@@ -2207,7 +2780,7 @@ impl App {
         let has_take = self.voice_test_take.is_some();
         ui.horizontal_wrapped(|ui| {
             let label = if recording {
-                "Đang thu…"
+                "Đang thu..."
             } else {
                 "Thu 5 giây"
             };
@@ -2218,7 +2791,7 @@ impl App {
                 if let Some(job) = &self.voice_test_job {
                     job.cancel();
                 }
-                self.voice_test_status = "Đang huỷ…".into();
+                self.voice_test_status = "Đang huỷ...".into();
             }
             ui.add_space(10.0);
             let raw_playing = self.voice_test_player.is_some() && self.voice_test_raw;
@@ -2250,10 +2823,41 @@ impl App {
                 }
             }
         });
-        ui.add_space(10.0);
+        if let Some(job) = &self.voice_test_job {
+            let prog = job.progress();
+            let (live_rms, _) = job.live_levels();
+            ui.add_space(8.0);
+            draw_record_progress(ui, prog, live_rms);
+        } else if let Some(take) = &self.voice_test_take {
+            let playhead = self
+                .voice_test_player
+                .as_ref()
+                .map(TestPlayer::playback_progress);
+            ui.add_space(8.0);
+            draw_waveform_compare(ui, &take.raw_env, &take.clean_env, playhead);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let reproc = self.voice_reprocess_job.is_some();
+                let nr_note = if reproc {
+                    "Đang xử lý lại theo chỉnh mới...".to_string()
+                } else {
+                    format!("Giảm ồn TB: -{:.1} dB", take.avg_nr_db)
+                };
+                ui.label(
+                    RichText::new(nr_note)
+                        .size(10.5)
+                        .monospace()
+                        .color(if reproc { AMBER } else { ACCENT }),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(reg_text("Xanh: bản sạch | Xám: gốc", 10.5).color(FG_MUTE));
+                });
+            });
+        }
+        ui.add_space(6.0);
         ui.label(reg_text(&self.voice_test_status, 11.5).color(FG_MUTE));
         if self.mic_router.is_some() || self.mic_start_rx.is_some() {
-            ui.add_space(4.0);
+            ui.add_space(3.0);
             ui.label(
                 reg_text(
                     "Chế độ chia sẻ WASAPI: có thể thu thử 5 giây ngay cả khi mic đang chạy.",
@@ -2589,21 +3193,60 @@ pub(crate) fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(f(a.r(), b.r()), f(a.g(), b.g()), f(a.b(), b.b()))
 }
 
-/// DBFS từ -60 đến 0 dB: vạch chia 6 dB, vùng đỏ chỉ khi sắp vỡ tiếng.
-fn db_meter(ui: &mut egui::Ui, label: &str, db: f32) {
+fn fmt_stream_badge(rate: u32, ch: u32, tier: Option<u32>) -> String {
+    let khz = if rate % 1000 == 0 {
+        format!("{} kHz", rate / 1000)
+    } else {
+        format!("{:.1} kHz", rate as f32 / 1000.0)
+    };
+    match tier {
+        Some(t) => format!("{khz} | {ch}ch | WASAPI T{t}"),
+        None => format!("{khz} | {ch}ch"),
+    }
+}
+
+fn toggle_chip_button(ui: &mut egui::Ui, label: &str, active: bool) -> bool {
+    let fill = if active {
+        mix(WELL, ACCENT, 0.22)
+    } else {
+        PANEL_HI
+    };
+    let stroke = if active { ACCENT } else { HAIR };
+    let text_col = if active { FG } else { FG_DIM };
+    ui.add(
+        egui::Button::new(reg_text(label, 11.5).color(text_col))
+            .fill(fill)
+            .stroke(Stroke::new(1.0_f32, stroke))
+            .rounding(Rounding::same(RADIUS_CTRL))
+            .min_size(egui::vec2(0.0, 24.0)),
+    )
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+    .clicked()
+}
+
+/// Đồng hồ dBFS chuyên nghiệp (-60 đến 0 dB): thanh RMS + vạch Peak Hold + đèn báo CLIP.
+fn db_meter_pro(
+    ui: &mut egui::Ui,
+    label: &str,
+    rms_db: f32,
+    held_db: f32,
+    clipped: bool,
+    active: bool,
+) {
     const FLOOR: f32 = -60.0;
     ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
         ui.add_sized(
-            [30.0, 18.0],
-            egui::Label::new(reg_text(label, 11.0).color(FG_DIM)),
+            [28.0, 16.0],
+            egui::Label::new(reg_text(label, 11.0).color(if active { FG_DIM } else { FG_MUTE })),
         );
-        let width = (ui.available_width() - 66.0).max(80.0);
+        let width = (ui.available_width() - 128.0).max(80.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
         let p = ui.painter();
         p.rect(rect, Rounding::same(1.0), WELL, Stroke::new(1.0_f32, HAIR));
 
-        let ratio = ((db - FLOOR) / -FLOOR).clamp(0.0, 1.0);
-        if ratio > 0.0 {
+        let ratio = ((rms_db - FLOOR) / -FLOOR).clamp(0.0, 1.0);
+        if ratio > 0.0 && rect.width() > 2.0 {
             let fill = egui::Rect::from_min_size(
                 rect.min + egui::vec2(1.0, 1.0),
                 egui::vec2(
@@ -2611,16 +3254,19 @@ fn db_meter(ui: &mut egui::Ui, label: &str, db: f32) {
                     (rect.height() - 2.0).max(0.0),
                 ),
             );
-            let color = if db > -6.0 {
+            let color = if !active {
+                FG_MUTE
+            } else if rms_db > -6.0 {
                 RED
-            } else if db > -18.0 {
+            } else if rms_db > -18.0 {
                 AMBER
             } else {
                 GREEN
             };
             p.rect_filled(fill, Rounding::same(1.0), color);
         }
-        // Vạch chia mỗi 6 dB — đọc mức như mặt đồng hồ, không như thanh tiến trình.
+
+        // Vạch chia mỗi 6 dB
         for i in 1..10 {
             let x = rect.left() + rect.width() * (i as f32 / 10.0);
             p.line_segment(
@@ -2628,16 +3274,195 @@ fn db_meter(ui: &mut egui::Ui, label: &str, db: f32) {
                 Stroke::new(1.0_f32, HAIR_HI),
             );
         }
+
+        // Peak Hold tick (1.2s)
+        let hold_ratio = ((held_db - FLOOR) / -FLOOR).clamp(0.0, 1.0);
+        if hold_ratio > 0.01 && rect.width() > 4.0 {
+            let hx = (rect.left() + 1.0 + (rect.width() - 2.0) * hold_ratio)
+                .clamp(rect.left() + 1.0, rect.right() - 2.0);
+            let hold_col = if held_db >= -1.0 {
+                RED
+            } else if held_db >= -6.0 {
+                AMBER
+            } else {
+                FG
+            };
+            p.line_segment(
+                [egui::pos2(hx, rect.top() + 1.0), egui::pos2(hx, rect.bottom() - 1.0)],
+                Stroke::new(2.0_f32, hold_col),
+            );
+        }
+
+        let readout = if rms_db <= -89.5 {
+            "-inf dB".to_string()
+        } else {
+            format!("{rms_db:.0} dB")
+        };
         ui.add_sized(
-            [58.0, 18.0],
+            [46.0, 16.0],
             egui::Label::new(
-                RichText::new(format!("{db:.0} dB"))
-                    .size(11.0)
+                RichText::new(readout)
+                    .size(10.5)
                     .monospace()
-                    .color(FG_DIM),
+                    .color(if active { FG_DIM } else { FG_MUTE }),
             ),
         );
+
+        let (clip_rect, _) = ui.allocate_exact_size(egui::vec2(34.0, 14.0), egui::Sense::hover());
+        let clip_fill = if clipped { mix(WELL, RED, 0.25) } else { WELL };
+        let clip_stroke = if clipped { RED } else { HAIR };
+        let clip_fg = if clipped {
+            RED
+        } else {
+            mix(FG_MUTE, WELL, 0.30)
+        };
+        let clip_p = ui.painter();
+        clip_p.rect(
+            clip_rect,
+            Rounding::same(2.0),
+            clip_fill,
+            Stroke::new(1.0_f32, clip_stroke),
+        );
+        clip_p.text(
+            clip_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "CLIP",
+            FontId::new(9.0, semibold_family()),
+            clip_fg,
+        );
     });
+}
+
+fn denoise_strip(
+    ui: &mut egui::Ui,
+    nr_db: f32,
+    lsnr_db: f32,
+    gate_open: bool,
+    model_state: u32,
+    bypass: bool,
+    active: bool,
+) {
+    egui::Frame::none()
+        .fill(WELL)
+        .stroke(Stroke::new(1.0_f32, HAIR))
+        .rounding(Rounding::same(2.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 4.0))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (left_text, left_col) = if !active {
+                    ("Lọc ồn: chờ tín hiệu".to_string(), FG_MUTE)
+                } else if bypass {
+                    ("Đang bỏ lọc (Gốc)".to_string(), AMBER)
+                } else if model_state == 0 {
+                    ("Đang nạp AI...".to_string(), AMBER)
+                } else if model_state == 2 {
+                    ("Passthrough (lỗi model)".to_string(), AMBER)
+                } else {
+                    (format!("Lọc ồn: -{nr_db:.1} dB"), ACCENT)
+                };
+                ui.label(RichText::new(left_text).size(10.5).monospace().color(left_col));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let snr_str = if active {
+                        format!("SNR: {lsnr_db:.0} dB")
+                    } else {
+                        "SNR: --".into()
+                    };
+                    ui.label(RichText::new(snr_str).size(10.5).monospace().color(FG_DIM));
+                    ui.label(reg_text("|", 10.5).color(HAIR_HI));
+                    let (gate_lbl, gate_col) = if !active {
+                        ("CỔNG: --", FG_MUTE)
+                    } else if gate_open {
+                        ("CỔNG: MỞ", GREEN)
+                    } else {
+                        ("CỔNG: ĐÓNG", FG_MUTE)
+                    };
+                    ui.label(RichText::new(gate_lbl).size(10.0).color(gate_col));
+                });
+            });
+        });
+}
+
+fn draw_record_progress(ui: &mut egui::Ui, progress: f32, rms_db: f32) {
+    let pct = progress.clamp(0.0, 1.0);
+    let secs = pct * 5.0;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 96.0).max(80.0);
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 10.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect(rect, Rounding::same(1.0), WELL, Stroke::new(1.0_f32, HAIR));
+        if pct > 0.0 && rect.width() > 2.0 {
+            let fill = egui::Rect::from_min_size(
+                rect.min + egui::vec2(1.0, 1.0),
+                egui::vec2((rect.width() - 2.0) * pct, (rect.height() - 2.0).max(0.0)),
+            );
+            p.rect_filled(fill, Rounding::same(1.0), ACCENT);
+        }
+        ui.label(
+            RichText::new(format!("{secs:.1}/5.0s | {rms_db:.0} dB"))
+                .size(10.5)
+                .monospace()
+                .color(FG_DIM),
+        );
+    });
+}
+
+fn draw_waveform_compare(
+    ui: &mut egui::Ui,
+    raw_env: &[f32; WAVEFORM_BINS],
+    clean_env: &[f32; WAVEFORM_BINS],
+    playhead: Option<f32>,
+) {
+    let w = ui.available_width().max(120.0);
+    let h = 44.0_f32;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect(rect, Rounding::same(2.0), WELL, Stroke::new(1.0_f32, HAIR));
+    let cy = rect.center().y;
+    p.line_segment(
+        [egui::pos2(rect.left() + 2.0, cy), egui::pos2(rect.right() - 2.0, cy)],
+        Stroke::new(1.0_f32, HAIR),
+    );
+    let inner_w = (rect.width() - 6.0).max(1.0);
+    let max_half = (h * 0.5 - 4.0).max(2.0);
+    let step = inner_w / WAVEFORM_BINS as f32;
+    let bar_w = (step - 1.0).max(1.0);
+    let raw_col = mix(FG_MUTE, WELL, 0.35);
+    let clean_col = mix(ACCENT, GREEN, 0.25);
+
+    for i in 0..WAVEFORM_BINS {
+        let x = rect.left() + 3.0 + i as f32 * step;
+        let raw_amp = (raw_env[i].max(0.0).sqrt() * 2.1).clamp(0.0, 1.0);
+        let raw_hh = (raw_amp * max_half).max(1.0);
+        p.rect_filled(
+            egui::Rect::from_min_max(
+                egui::pos2(x, cy - raw_hh),
+                egui::pos2(x + bar_w, cy + raw_hh),
+            ),
+            0.0,
+            raw_col,
+        );
+        let clean_amp = (clean_env[i].max(0.0).sqrt() * 2.1).clamp(0.0, 1.0);
+        if clean_amp > 0.005 {
+            let clean_hh = (clean_amp * max_half).max(1.0);
+            p.rect_filled(
+                egui::Rect::from_min_max(
+                    egui::pos2(x, cy - clean_hh),
+                    egui::pos2(x + bar_w, cy + clean_hh),
+                ),
+                0.0,
+                clean_col,
+            );
+        }
+    }
+
+    if let Some(pos) = playhead {
+        let px = rect.left() + 3.0 + inner_w * pos.clamp(0.0, 1.0);
+        p.line_segment(
+            [egui::pos2(px, rect.top() + 2.0), egui::pos2(px, rect.bottom() - 2.0)],
+            Stroke::new(1.5_f32, FG),
+        );
+    }
 }
 
 /// Nền: một sắc phẳng, chỉ sáng nhẹ ở đỉnh để cửa sổ có chiều.
@@ -2664,9 +3489,10 @@ fn audio_combo(
         } else {
             value.as_str()
         };
-        let width = (ui.available_width() - 52.0).max(120.0);
+        let width = (ui.available_width() - 52.0).clamp(120.0, 320.0);
         egui::ComboBox::from_id_salt(id)
             .width(width)
+            .truncate()
             .selected_text(RichText::new(shown).size(12.0).color(FG))
             .show_ui(ui, |ui| {
                 if ui
@@ -2702,6 +3528,10 @@ impl eframe::App for App {
         }
         self.handle_shell(ctx);
         if self.exit_requested { return; }
+        self.poll_audio_start();
+        if self.page != Page::Audio {
+            self.stop_mic_probe();
+        }
         if !self.hidden {
             resize_window_edges(ctx);
         }
@@ -2755,23 +3585,28 @@ impl eframe::App for App {
         }
 
         if self.hidden {
+            self.stop_mic_probe();
             // Nằm trong khay: vẫn đánh thức rất chậm để đọc lệnh khay, nhưng
             // cửa sổ đã bị ẩn bằng Win32 nên gần như không tốn CPU.
             ctx.request_repaint_after(Duration::from_millis(1200));
         } else if self.screenshot_out.is_some() {
             ctx.request_repaint_after(Duration::from_millis(25));
+        } else if self.page == Page::Audio
+            || self.mic_input_probe.is_some()
+            || self.voice_test_job.is_some()
+            || self.voice_test_player.is_some()
+            || self.voice_reprocess_job.is_some()
+        {
+            ctx.request_repaint_after(Duration::from_millis(33));
         } else if self.dl_rx.is_some() {
             ctx.request_repaint_after(Duration::from_millis(120));
         } else if self.is_on()
             || self.busy
-            || self.dl_rx.is_some()
             || self.upd_rx.is_some()
             || self.mic_start_rx.is_some()
             || self.speaker_start_rx.is_some()
             || self.mic_router.is_some()
             || self.speaker_splitter.is_some()
-            || self.voice_test_job.is_some()
-            || self.voice_test_player.is_some()
             || self.fan.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(400));

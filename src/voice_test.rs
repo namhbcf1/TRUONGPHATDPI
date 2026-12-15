@@ -1,6 +1,6 @@
 //! 5-second mic A/B test. Capture is closed before playback to avoid feedback.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,38 +13,58 @@ use cpal::{
 };
 use crossbeam_queue::ArrayQueue;
 
-use crate::audio::{atten_lim_db, MicPreset, NoiseGate, SR};
+use crate::audio::{
+    create_df_model, peak_db, pick_real_output_name, rms_db, start_mic_capture_with_mode,
+    MicChannelMode, MicDspParams, MicPreset, NoiseGate, VoiceChain, FRAME, SR,
+};
+
+pub const WAVEFORM_BINS: usize = 96;
 
 pub struct VoiceTake {
-    pub raw: Vec<f32>,
+    pub raw: Arc<Vec<f32>>,
     pub cleaned: Vec<f32>,
+    pub params: MicDspParams,
+    pub raw_env: [f32; WAVEFORM_BINS],
+    pub clean_env: [f32; WAVEFORM_BINS],
+    pub avg_nr_db: f32,
 }
 
-pub struct CaptureJob {
+pub struct ReprocessResult {
+    pub cleaned: Vec<f32>,
+    pub clean_env: [f32; WAVEFORM_BINS],
+    pub avg_nr_db: f32,
+    pub params: MicDspParams,
+}
+
+pub struct ReprocessJob {
     cancel: Arc<AtomicBool>,
-    receiver: crossbeam_channel::Receiver<Result<VoiceTake>>,
+    receiver: crossbeam_channel::Receiver<Result<ReprocessResult>>,
 }
 
-impl CaptureJob {
-    pub fn start(
-        mic_name: String,
-        preset: MicPreset,
-        gain_pct: u32,
-        noise_gate: NoiseGate,
-    ) -> Self {
+impl ReprocessJob {
+    pub fn start(raw: Arc<Vec<f32>>, params: MicDspParams) -> Self {
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, receiver) = crossbeam_channel::bounded(1);
         let worker_cancel = Arc::clone(&cancel);
         let worker_tx = tx.clone();
         if let Err(error) = thread::Builder::new()
-            .name("tpdpi-voice-test".into())
+            .name("tpdpi-voice-reprocess".into())
             .spawn(move || {
-                let result =
-                    capture_and_clean(&mic_name, preset, gain_pct, noise_gate, &worker_cancel);
-                let _ = worker_tx.send(result);
+                let res = enhance_with_params(&raw, params, Some(&worker_cancel)).map(
+                    |(cleaned, avg_nr_db)| {
+                        let clean_env = compute_waveform_env(&cleaned);
+                        ReprocessResult {
+                            cleaned,
+                            clean_env,
+                            avg_nr_db,
+                            params,
+                        }
+                    },
+                );
+                let _ = worker_tx.send(res);
             })
         {
-            let _ = tx.send(Err(anyhow!("Không tạo được luồng thu thử mic: {error}")));
+            let _ = tx.send(Err(anyhow!("Không tạo được luồng xử lý lại mic: {error}")));
         }
         Self { cancel, receiver }
     }
@@ -53,8 +73,84 @@ impl CaptureJob {
         self.cancel.store(true, Ordering::Relaxed);
     }
 
+    pub fn try_take(&self) -> Option<Result<ReprocessResult>> {
+        self.receiver.try_recv().ok()
+    }
+}
+
+impl Drop for ReprocessJob {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+}
+
+pub struct CaptureJob {
+    cancel: Arc<AtomicBool>,
+    receiver: crossbeam_channel::Receiver<Result<VoiceTake>>,
+    pub progress_permille: Arc<AtomicU32>,
+    pub live_db: Arc<AtomicU32>,
+    pub live_peak_db: Arc<AtomicU32>,
+}
+
+impl CaptureJob {
+    pub fn start(
+        mic_name: String,
+        params: MicDspParams,
+        channel_mode: MicChannelMode,
+    ) -> Self {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress_permille = Arc::new(AtomicU32::new(0));
+        let live_db = Arc::new(AtomicU32::new((-90.0_f32).to_bits()));
+        let live_peak_db = Arc::new(AtomicU32::new((-90.0_f32).to_bits()));
+        let (tx, receiver) = crossbeam_channel::bounded(1);
+        let worker_cancel = Arc::clone(&cancel);
+        let worker_prog = Arc::clone(&progress_permille);
+        let worker_db = Arc::clone(&live_db);
+        let worker_peak = Arc::clone(&live_peak_db);
+        let worker_tx = tx.clone();
+        if let Err(error) = thread::Builder::new()
+            .name("tpdpi-voice-test".into())
+            .spawn(move || {
+                let result = capture_and_clean(
+                    &mic_name,
+                    params,
+                    channel_mode,
+                    &worker_cancel,
+                    &worker_prog,
+                    &worker_db,
+                    &worker_peak,
+                );
+                let _ = worker_tx.send(result);
+            })
+        {
+            let _ = tx.send(Err(anyhow!("Không tạo được luồng thu thử mic: {error}")));
+        }
+        Self {
+            cancel,
+            receiver,
+            progress_permille,
+            live_db,
+            live_peak_db,
+        }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
+
     pub fn try_take(&self) -> Option<Result<VoiceTake>> {
         self.receiver.try_recv().ok()
+    }
+
+    pub fn progress(&self) -> f32 {
+        (self.progress_permille.load(Ordering::Relaxed) as f32 / 1000.0).clamp(0.0, 1.0)
+    }
+
+    pub fn live_levels(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.live_db.load(Ordering::Relaxed)),
+            f32::from_bits(self.live_peak_db.load(Ordering::Relaxed)),
+        )
     }
 }
 
@@ -68,6 +164,8 @@ pub struct TestPlayer {
     _stream: Stream,
     remaining: Arc<ArrayQueue<f32>>,
     broken: Arc<AtomicBool>,
+    total_queued: usize,
+    audio_samples_out: usize,
 }
 
 impl TestPlayer {
@@ -113,11 +211,16 @@ impl TestPlayer {
             .ok_or_else(|| anyhow!("Không tìm thấy thiết bị phát \"{target_name}\""))?;
 
         let prepared = prepare_preview_samples(samples, SR);
-        open_preview_stream(&device, &target_name, &prepared)
+        open_preview_stream(&device, &target_name, &prepared, samples.len())
     }
 
     pub fn finished(&self) -> bool {
         self.remaining.is_empty() || self.broken.load(Ordering::Relaxed)
+    }
+
+    pub fn playback_progress(&self) -> f32 {
+        let played = self.total_queued.saturating_sub(self.remaining.len());
+        (played as f32 / self.audio_samples_out.max(1) as f32).clamp(0.0, 1.0)
     }
 }
 
@@ -126,48 +229,7 @@ fn pick_preview_output_name(
     default: Option<&str>,
     all_outputs: &[String],
 ) -> Result<String> {
-    if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(exact) = all_outputs
-            .iter()
-            .find(|o| o.as_str() == pref && !crate::cable::destination(o))
-        {
-            return Ok(exact.clone());
-        }
-        let pref_key = crate::audio::normalize_device_key(pref);
-        if !pref_key.is_empty() {
-            if let Some(norm) = all_outputs.iter().find(|o| {
-                !o.trim().is_empty()
-                    && !crate::cable::destination(o)
-                    && crate::audio::normalize_device_key(o) == pref_key
-            }) {
-                return Ok(norm.clone());
-            }
-        }
-    }
-
-    if let Some(def) = default.map(str::trim).filter(|s| !s.is_empty()) {
-        if !crate::cable::destination(def) {
-            if let Some(exact) = all_outputs.iter().find(|o| o.as_str() == def) {
-                return Ok(exact.clone());
-            }
-            return Ok(def.to_owned());
-        }
-    }
-
-    if let Some(first_real) = all_outputs
-        .iter()
-        .find(|o| !o.trim().is_empty() && !crate::cable::destination(o))
-    {
-        return Ok(first_real.clone());
-    }
-
-    if all_outputs.iter().any(|o| crate::cable::destination(o))
-        || default.is_some_and(|d| crate::cable::destination(d.trim()))
-    {
-        anyhow::bail!("Chỉ thấy cổng ảo VB-CABLE; hãy cắm tai nghe/loa để nghe thử");
-    }
-
-    anyhow::bail!("Không tìm thấy thiết bị phát để nghe thử")
+    pick_real_output_name(preferred, default, all_outputs)
 }
 
 fn sanitize_sample(sample: f32) -> f32 {
@@ -262,6 +324,7 @@ fn open_preview_stream(
     device: &cpal::Device,
     device_name: &str,
     prepared: &[f32],
+    audio_samples_48k: usize,
 ) -> Result<TestPlayer> {
     let mut candidates: Vec<SupportedStreamConfig> = Vec::new();
     let mut last_err: Option<anyhow::Error> = None;
@@ -320,7 +383,11 @@ fn open_preview_stream(
             (prepared.len() as u64 * u64::from(config.sample_rate) / u64::from(SR) + 16) as usize,
         );
         resample_linear(prepared, SR, config.sample_rate, &mut converted);
-        let remaining = Arc::new(ArrayQueue::new(converted.len().max(1)));
+        let total_queued = converted.len().max(1);
+        let audio_samples_out =
+            ((audio_samples_48k as u64 * u64::from(config.sample_rate)) / u64::from(SR)).max(1)
+                as usize;
+        let remaining = Arc::new(ArrayQueue::new(total_queued));
         for sample in converted {
             let _ = remaining.push(sample);
         }
@@ -374,6 +441,8 @@ fn open_preview_stream(
                         _stream: stream,
                         remaining,
                         broken,
+                        total_queued,
+                        audio_samples_out,
                     });
                 }
                 Err(err) => {
@@ -389,18 +458,55 @@ fn open_preview_stream(
     Err(last_err.unwrap_or_else(|| anyhow!("Không mở được thiết bị phát \"{device_name}\"")))
 }
 
+pub(crate) fn compute_waveform_env(samples: &[f32]) -> [f32; WAVEFORM_BINS] {
+    let mut env = [0.0_f32; WAVEFORM_BINS];
+    let n = samples.len();
+    if n == 0 {
+        return env;
+    }
+    for (i, slot) in env.iter_mut().enumerate() {
+        let start = i * n / WAVEFORM_BINS;
+        let end = ((i + 1) * n / WAVEFORM_BINS).max(start + 1).min(n);
+        if start >= end {
+            continue;
+        }
+        let slice = &samples[start..end];
+        let mut sq = 0.0_f32;
+        let mut peak = 0.0_f32;
+        for &s in slice {
+            let c = sanitize_sample(s);
+            sq += c * c;
+            peak = peak.max(c.abs());
+        }
+        let rms = (sq / slice.len() as f32).sqrt();
+        // Mix RMS and peak, then apply gentle perceptual curve for clear voice visualization.
+        let level = (0.45 * rms + 0.55 * peak).clamp(0.0, 1.0);
+        *slot = level.powf(0.55).clamp(0.0, 1.0);
+    }
+    env
+}
+
 fn capture_and_clean(
     mic_name: &str,
-    preset: MicPreset,
-    gain_pct: u32,
-    noise_gate: NoiseGate,
+    params: MicDspParams,
+    channel_mode: MicChannelMode,
     cancel: &Arc<AtomicBool>,
+    progress_permille: &AtomicU32,
+    live_db: &AtomicU32,
+    live_peak_db: &AtomicU32,
 ) -> Result<VoiceTake> {
     if cancel.load(Ordering::Relaxed) {
         anyhow::bail!("Đã huỷ thu thử mic");
     }
     let queue = Arc::new(ArrayQueue::<f32>::new(262_144));
-    let handle = match crate::audio::start_mic_capture(mic_name, Arc::clone(&queue), Arc::clone(cancel)) {
+    let mode_atomic = Arc::new(AtomicU32::new(channel_mode.as_u32()));
+    let handle = match start_mic_capture_with_mode(
+        mic_name,
+        Arc::clone(&queue),
+        Arc::clone(cancel),
+        mode_atomic,
+        None,
+    ) {
         Ok(handle) => handle,
         Err(error) => {
             if cancel.load(Ordering::Relaxed) {
@@ -420,9 +526,11 @@ fn capture_and_clean(
     }
 
     let needed = (input_rate as usize).saturating_mul(5);
+    let win_len = (input_rate as usize / 50).max(FRAME);
     let start = Instant::now();
     let deadline = start + Duration::from_secs(9);
     let mut raw_native = Vec::with_capacity(needed);
+    let mut meter_cursor = 0usize;
     while raw_native.len() < needed && !cancel.load(Ordering::Relaxed) && Instant::now() < deadline
     {
         while raw_native.len() < needed && !cancel.load(Ordering::Relaxed) {
@@ -430,6 +538,14 @@ fn capture_and_clean(
                 Some(sample) => raw_native.push(sanitize_sample(sample)),
                 None => break,
             }
+        }
+        let permille = ((raw_native.len() * 1000) / needed.max(1)).min(1000) as u32;
+        progress_permille.store(permille, Ordering::Relaxed);
+        if raw_native.len().saturating_sub(meter_cursor) >= win_len {
+            let tail = &raw_native[raw_native.len() - win_len..];
+            live_db.store(rms_db(tail.iter().copied()).to_bits(), Ordering::Relaxed);
+            live_peak_db.store(peak_db(tail.iter().copied()).to_bits(), Ordering::Relaxed);
+            meter_cursor = raw_native.len();
         }
         if raw_native.is_empty() && start.elapsed() >= Duration::from_secs(4) {
             break;
@@ -451,55 +567,68 @@ fn capture_and_clean(
         anyhow::bail!("Mic không thu đủ tiếng. Kiểm tra mic/quyền truy cập rồi thử lại.");
     }
 
-    let mut raw = Vec::with_capacity(SR as usize * 5);
-    resample_linear(&raw_native, input_rate, SR, &mut raw);
-    raw.truncate(raw.len().min(SR as usize * 5));
-    if raw.is_empty() {
+    let mut raw_vec = Vec::with_capacity(SR as usize * 5);
+    resample_linear(&raw_native, input_rate, SR, &mut raw_vec);
+    raw_vec.truncate(raw_vec.len().min(SR as usize * 5));
+    if raw_vec.is_empty() {
         anyhow::bail!(
             "Không thu được mẫu âm thanh nào từ mic. Kiểm tra mic/quyền truy cập rồi thử lại."
         );
     }
-    if raw.iter().all(|s| s.abs() < 1e-7) {
+    if raw_vec.iter().all(|s| s.abs() < 1e-7) {
         anyhow::bail!(
             "Mic không có tín hiệu tiếng (đang bị mute hoặc âm lượng bằng 0). Kiểm tra nút tắt tiếng của mic rồi thử lại."
         );
     }
-    let cleaned = enhance(&raw, preset, gain_pct, noise_gate)?;
-    Ok(VoiceTake { raw, cleaned })
+    let raw = Arc::new(raw_vec);
+    let (cleaned, avg_nr_db) = enhance_with_params(&raw, params, Some(cancel))?;
+    let raw_env = compute_waveform_env(&raw);
+    let clean_env = compute_waveform_env(&cleaned);
+    Ok(VoiceTake {
+        raw,
+        cleaned,
+        params,
+        raw_env,
+        clean_env,
+        avg_nr_db,
+    })
 }
 
-fn enhance(
+pub fn enhance_with_params(
     raw: &[f32],
-    preset: MicPreset,
-    gain_pct: u32,
-    noise_gate: NoiseGate,
-) -> Result<Vec<f32>> {
+    params: MicDspParams,
+    cancel: Option<&AtomicBool>,
+) -> Result<(Vec<f32>, f32)> {
     if raw.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0.0));
     }
-    use df::tract::{DfParams, DfTract, ReduceMask, RuntimeParams};
-    let runtime = RuntimeParams::default_with_ch(1)
-        .with_post_filter(0.02)
-        .with_thresholds(-15.0, 1000.0, 1000.0)
-        .with_mask_reduce(ReduceMask::MAX);
-    let mut model = DfTract::new(DfParams::default(), &runtime)
-        .map_err(|error| anyhow!("Nạp DeepFilterNet: {error:#}"))?;
-    anyhow::ensure!(
-        model.hop_size == 480 && model.sr == SR as usize,
-        "DeepFilterNet model không đúng định dạng"
-    );
-    model.set_atten_lim(atten_lim_db(preset));
-
-    const HOP: usize = 480;
-    let out_gain = (gain_pct as f32 / 100.0).clamp(0.5, 2.0);
-    let mut gain = crate::audio::MicGain::new(&model);
-    let mut output = Vec::with_capacity(raw.len().div_ceil(HOP) * HOP);
-    for chunk in raw.chunks(HOP) {
-        let mut input = [0.0_f32; HOP];
+    let mut model = if params.bypass_denoise {
+        None
+    } else {
+        Some(create_df_model(params.preset).map_err(|e| anyhow!("Nạp DeepFilterNet: {e}"))?)
+    };
+    let mut chain = VoiceChain::new(params);
+    let mut output = Vec::with_capacity(raw.len().div_ceil(FRAME) * FRAME);
+    let mut nr_sum = 0.0_f32;
+    let mut nr_count = 0usize;
+    for chunk in raw.chunks(FRAME) {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            anyhow::bail!("Đã huỷ xử lý thử mic");
+        }
+        let mut input = [0.0_f32; FRAME];
         for (dst, &src) in input.iter_mut().zip(chunk.iter()) {
             *dst = sanitize_sample(src);
         }
-        output.extend(gain.process_with(&mut model, &input, out_gain, noise_gate)?);
+        let (frame_out, tel) = if let Some(df) = model.as_mut() {
+            chain.process_with(df, &input, params)?
+        } else {
+            chain.process_passthrough(&input, params)
+        };
+        if !params.bypass_denoise && tel.nr_db > 0.05 {
+            nr_sum += tel.nr_db;
+            nr_count += 1;
+        }
+        output.extend_from_slice(&frame_out);
     }
     output.truncate(raw.len());
     for sample in &mut output {
@@ -507,7 +636,29 @@ fn enhance(
             *sample = 0.0;
         }
     }
-    Ok(output)
+    let avg_nr_db = if nr_count > 0 {
+        nr_sum / nr_count as f32
+    } else {
+        0.0
+    };
+    Ok((output, avg_nr_db))
+}
+
+#[allow(dead_code)]
+fn enhance(
+    raw: &[f32],
+    preset: MicPreset,
+    gain_pct: u32,
+    noise_gate: NoiseGate,
+) -> Result<Vec<f32>> {
+    let gain_db = (20.0 * (gain_pct.max(1) as f32 / 100.0).log10()).clamp(-12.0, 20.0);
+    let params = MicDspParams {
+        preset,
+        noise_gate,
+        gain_db,
+        ..MicDspParams::default()
+    };
+    Ok(enhance_with_params(raw, params, None)?.0)
 }
 
 fn resample_linear(input: &[f32], source_rate: u32, dest_rate: u32, output: &mut Vec<f32>) {
@@ -691,10 +842,51 @@ mod tests {
         let job = CaptureJob {
             cancel: Arc::clone(&cancel),
             receiver,
+            progress_permille: Arc::new(AtomicU32::new(0)),
+            live_db: Arc::new(AtomicU32::new((-90.0_f32).to_bits())),
+            live_peak_db: Arc::new(AtomicU32::new((-90.0_f32).to_bits())),
         };
         assert!(!cancel.load(Ordering::Relaxed));
         drop(job);
         assert!(cancel.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn reprocess_on_same_raw_buffer_changes_output_and_waveform_bounds() {
+        use crate::audio::{VoiceLeveler, VoiceTone};
+
+        let raw: Vec<f32> = (0..SR)
+            .map(|i| {
+                let t = std::f32::consts::TAU * i as f32 / SR as f32;
+                0.08 * (170.0 * t).sin() + 0.04 * (3400.0 * t).sin()
+            })
+            .collect();
+
+        let p_nat = MicDspParams {
+            preset: MicPreset::Quiet,
+            noise_gate: NoiseGate::Off,
+            tone: VoiceTone::Natural,
+            leveler: VoiceLeveler::Off,
+            gain_db: 0.0,
+            bypass_denoise: true,
+        };
+        let p_bright = MicDspParams {
+            tone: VoiceTone::Bright,
+            gain_db: 6.0,
+            ..p_nat
+        };
+        let (out_a, _) = enhance_with_params(&raw, p_nat, None).unwrap();
+        let (out_b, _) = enhance_with_params(&raw, p_bright, None).unwrap();
+        assert_eq!(out_a.len(), raw.len());
+        assert_eq!(out_b.len(), raw.len());
+
+        let env_a = compute_waveform_env(&out_a);
+        let env_b = compute_waveform_env(&out_b);
+        assert!(env_a.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v)));
+        assert!(env_b.iter().all(|&v| v.is_finite() && (0.0..=1.0).contains(&v)));
+        let sum_a: f32 = env_a.iter().sum();
+        let sum_b: f32 = env_b.iter().sum();
+        assert!(sum_b > sum_a * 1.15, "Reprocess with Bright +6dB must differ clearly from Natural 0dB");
     }
 }
 

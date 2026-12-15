@@ -8,7 +8,9 @@ import {handle} from './api.mjs'
 test('authenticated triage, privacy, idempotency and regressions',async()=>{
  const db=new DatabaseSync(':memory:')
  db.exec(readFileSync(new URL('schema.sql',import.meta.url),'utf8'))
+ let forwarded=null
  const env={ADMIN_KEY:'x'.repeat(40),LIMIT:{limit:async()=>({success:true})},
+ TPCOM:{async fetch(r){forwarded=await r.json();return new Response(null,{status:204})}},
  DB:{prepare(sql){return {bind(...args){
  const stmt=db.prepare(sql)
  return {run:()=>stmt.run(...args),all:()=>({results:stmt.all(...args)})}
@@ -41,10 +43,13 @@ test('authenticated triage, privacy, idempotency and regressions',async()=>{
  const overview=await (await call('/api/overview')).json()
  const micOv=overview.rows.find(r=>r.code==='mic')
  assert.equal(micOv.n,1)
- assert.equal(micOv.build,'11')
- assert.equal(micOv.model,'Tổng hợp')
- assert.equal(micOv.cpu,undefined)
+ assert.equal(micOv.build,26100)
+ assert.equal(micOv.model,'Example 15')
+ assert.equal(micOv.cpu,'')
  assert.equal(micOv.line,0)
+ assert.equal((await send({...fullEvent,id:'f'.repeat(32),model:'truongphatcom Laptop',version:'3.4.2'})).status,204)
+ assert.equal(forwarded?.model,'truongphatcom Laptop')
+ assert.equal((await summary()).some(r=>r.model==='truongphatcom Laptop'),false)
  assert.equal((await call('/api/state',{...event,state:'fixed'},true)).status,204)
  const stateOf=async e=>(await summary()).find(r=>r.code===e.code&&r.line===e.line&&r.version===e.version).state
  assert.equal(await stateOf(event),'fixed')
