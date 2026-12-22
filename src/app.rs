@@ -1378,7 +1378,7 @@ fn rebind_audio_settings(
         &settings.microphone,
         default_mic,
         inputs,
-        crate::cable::source,
+        crate::voicemeeter::source,
     );
     if next_mic != settings.microphone {
         settings.microphone = next_mic;
@@ -1405,10 +1405,13 @@ impl App {
             && crate::elevate::is_admin()
         {
             RENAMED_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
-            match crate::cable::rename_output(Some(crate::cable::FILTERED_MIC_NAME)) {
-                Ok(true) => crate::elevate::log("cable: đã đổi tên CABLE Output thành Mic đã lọc"),
+            match crate::voicemeeter::rename_output(Some(crate::voicemeeter::FILTERED_MIC_NAME)) {
+                Ok(true) => crate::elevate::log("voicemeeter: đã đổi tên Out B1 thành Mic đã lọc"),
                 Ok(false) => {}
-                Err(e) => crate::elevate::log(&format!("cable: đổi tên mic thất bại: {e}")),
+                Err(e) => crate::elevate::log(&format!("voicemeeter: đổi tên mic thất bại: {e}")),
+            }
+            if let Err(e) = crate::voicemeeter::ensure_routing() {
+                crate::elevate::log(&format!("voicemeeter: định tuyến B1: {e}"));
             }
         }
         let (inputs, outputs, default_mic, _) = audio::devices();
@@ -1477,7 +1480,7 @@ impl App {
             .iter()
             .filter(|d| {
                 !d.is_empty()
-                    && !crate::cable::destination(d)
+                    && !crate::voicemeeter::destination(d)
                     && !same_audio_device(d, &self.audio_settings.microphone)
                     && !active_mic_dests.iter().any(|m| same_audio_device(m, d))
             })
@@ -1517,8 +1520,8 @@ impl App {
                     .into();
             return;
         }
-        if crate::cable::source(&self.audio_settings.microphone)
-            && destinations.iter().any(|d| crate::cable::destination(d))
+        if crate::voicemeeter::source(&self.audio_settings.microphone)
+            && destinations.iter().any(|d| crate::voicemeeter::destination(d))
         {
             self.audio_error = "Chọn mic thật làm nguồn để tránh vòng lặp VB-CABLE.".into();
             return;
@@ -1853,17 +1856,17 @@ impl App {
                 ui.add_space(6.0);
                 rule(ui);
                 ui.add_space(8.0);
-                let cable = self.audio_outputs.iter().find(|d| crate::cable::destination(d));
-                let capture = self.audio_inputs.iter().find(|d| crate::cable::source(d));
+                let cable = self.audio_outputs.iter().find(|d| crate::voicemeeter::destination(d));
+                let capture = self.audio_inputs.iter().find(|d| crate::voicemeeter::source(d));
                 ui.horizontal_wrapped(|ui| {
                     if let (Some(dest), Some(input)) = (cable, capture) {
                         if toolbar_button(ui, "Xuất mic sang TikTok") {
                             let mic = &mut self.audio_settings.microphone;
-                            if mic.is_empty() || crate::cable::source(mic) {
+                            if mic.is_empty() || crate::voicemeeter::source(mic) {
                                 *mic = self
                                     .audio_inputs
                                     .iter()
-                                    .find(|d| !crate::cable::source(d))
+                                    .find(|d| !crate::voicemeeter::source(d))
                                     .cloned()
                                     .unwrap_or_default();
                             }
@@ -1882,16 +1885,16 @@ impl App {
                     } else if cable.is_some() || capture.is_some() {
                         ui.label(
                             reg_text(
-                                "VB-CABLE thiếu một đầu. Bật cả CABLE Input và CABLE Output rồi làm mới.",
+                                "Voicemeeter thiếu kênh. Bật cả Voicemeeter Input và Out B1 rồi làm mới.",
                                 11.0,
                             )
                             .color(AMBER),
                         );
                     } else {
-                        if toolbar_button(ui, "Cài VB-CABLE") {
+                        if toolbar_button(ui, "Cài Voicemeeter") {
                             self.audio_error.clear();
                             self.audio_status.clear();
-                            match crate::cable::install() {
+                            match crate::voicemeeter::install() {
                                 Ok(()) => {
                                     self.audio_status =
                                         "Chọn Install Driver, khởi động lại Windows rồi mở lại app."
@@ -3897,7 +3900,7 @@ mod tests {
                 "",
                 "CABLE Input (VB-Audio Virtual Cable)",
                 &outputs,
-                crate::cable::destination,
+                crate::voicemeeter::destination,
             ),
             "Speakers (Realtek High Definition Audio)"
         );
@@ -3911,7 +3914,7 @@ mod tests {
                 "",
                 "CABLE Output (VB-Audio Virtual Cable)",
                 &inputs,
-                crate::cable::source,
+                crate::voicemeeter::source,
             ),
             "Microphone (2- UGREEN USB MIC-CM769)"
         );
@@ -3920,7 +3923,7 @@ mod tests {
                 "Microphone (UGREEN USB MIC-CM769)",
                 "CABLE Output (VB-Audio Virtual Cable)",
                 &inputs,
-                crate::cable::source,
+                crate::voicemeeter::source,
             ),
             "Microphone (2- UGREEN USB MIC-CM769)"
         );
@@ -3931,12 +3934,12 @@ mod tests {
                 "",
                 "CABLE Input (VB-Audio Virtual Cable)",
                 &cable_only,
-                crate::cable::destination,
+                crate::voicemeeter::destination,
             ),
             "CABLE Input (VB-Audio Virtual Cable)"
         );
         assert_eq!(
-            resolve_device("", "Any", &[], crate::cable::destination),
+            resolve_device("", "Any", &[], crate::voicemeeter::destination),
             ""
         );
     }

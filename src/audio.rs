@@ -790,7 +790,7 @@ pub(crate) fn pick_real_output_name(
     if let Some(pref) = preferred.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(exact) = all_outputs
             .iter()
-            .find(|o| o.as_str() == pref && !crate::cable::destination(o))
+            .find(|o| o.as_str() == pref && !crate::voicemeeter::destination(o))
         {
             return Ok(exact.clone());
         }
@@ -798,7 +798,7 @@ pub(crate) fn pick_real_output_name(
         if !pref_key.is_empty() {
             if let Some(norm) = all_outputs.iter().find(|o| {
                 !o.trim().is_empty()
-                    && !crate::cable::destination(o)
+                    && !crate::voicemeeter::destination(o)
                     && normalize_device_key(o) == pref_key
             }) {
                 return Ok(norm.clone());
@@ -807,7 +807,7 @@ pub(crate) fn pick_real_output_name(
     }
 
     if let Some(def) = default.map(str::trim).filter(|s| !s.is_empty()) {
-        if !crate::cable::destination(def) {
+        if !crate::voicemeeter::destination(def) {
             if let Some(exact) = all_outputs.iter().find(|o| o.as_str() == def) {
                 return Ok(exact.clone());
             }
@@ -817,13 +817,13 @@ pub(crate) fn pick_real_output_name(
 
     if let Some(first_real) = all_outputs
         .iter()
-        .find(|o| !o.trim().is_empty() && !crate::cable::destination(o))
+        .find(|o| !o.trim().is_empty() && !crate::voicemeeter::destination(o))
     {
         return Ok(first_real.clone());
     }
 
-    if all_outputs.iter().any(|o| crate::cable::destination(o))
-        || default.is_some_and(|d| crate::cable::destination(d.trim()))
+    if all_outputs.iter().any(|o| crate::voicemeeter::destination(o))
+        || default.is_some_and(|d| crate::voicemeeter::destination(d.trim()))
     {
         anyhow::bail!("Chỉ thấy cổng ảo VB-CABLE; hãy cắm tai nghe/loa để nghe thử");
     }
@@ -1755,7 +1755,7 @@ fn unpark_consumer(consumer: Option<&Arc<Mutex<Option<thread::Thread>>>>) {
 fn find_fallback_capture_device(exclude_name: &str) -> Option<String> {
     let (inputs, _, default_mic, _) = devices();
     if !default_mic.is_empty()
-        && !crate::cable::source(&default_mic)
+        && !crate::voicemeeter::source(&default_mic)
         && !same_device_name(&default_mic, exclude_name)
         && inputs.iter().any(|n| same_device_name(n, &default_mic))
     {
@@ -1763,7 +1763,7 @@ fn find_fallback_capture_device(exclude_name: &str) -> Option<String> {
     }
     inputs
         .into_iter()
-        .find(|n| !crate::cable::source(n) && !same_device_name(n, exclude_name))
+        .find(|n| !crate::voicemeeter::source(n) && !same_device_name(n, exclude_name))
 }
 
 fn is_wasapi_capture_present(mic_name: &str) -> bool {
@@ -2531,12 +2531,12 @@ pub fn cli_mic_selftest() -> Result<String> {
     anyhow::ensure!(!inputs.is_empty(), "Không có thiết bị mic nào được kết nối");
     let chosen = inputs
         .iter()
-        .find(|n| !crate::cable::source(n) && n.to_ascii_uppercase().contains("UGREEN"))
+        .find(|n| !crate::voicemeeter::source(n) && n.to_ascii_uppercase().contains("UGREEN"))
         .cloned()
         .or_else(|| {
-            (!default_mic.is_empty() && !crate::cable::source(&default_mic)).then_some(default_mic)
+            (!default_mic.is_empty() && !crate::voicemeeter::source(&default_mic)).then_some(default_mic)
         })
-        .or_else(|| inputs.iter().find(|n| !crate::cable::source(n)).cloned())
+        .or_else(|| inputs.iter().find(|n| !crate::voicemeeter::source(n)).cloned())
         .unwrap_or_else(|| inputs[0].clone());
 
     let queue = Arc::new(ArrayQueue::<f32>::new(65_536));
@@ -2639,7 +2639,7 @@ impl MicRouter {
         let initial_monitor = if let Some(ref mon_name) = monitor_output {
             let mon_key = normalize_device_key(mon_name);
             anyhow::ensure!(
-                !crate::cable::destination(mon_name),
+                !crate::voicemeeter::destination(mon_name),
                 "Không thể nghe kiểm âm qua cổng ảo VB-CABLE"
             );
             anyhow::ensure!(
