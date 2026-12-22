@@ -45,7 +45,6 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
 |---|---|---|
 | `src/audio.rs` | `cargo test --release --bin truongphatdpi audio::tests::` + `--mic-test` | Chỉ test mic/DSP; có thể lọc sâu tới tên 1 hàm test khi đang tinh chỉnh DSP |
 | `src/voice_test.rs` | `cargo test --release --bin truongphatdpi voice_test::tests::` | Thu thử 5s RAM + `ReprocessJob` |
-| `src/audio_speaker.rs` | `cargo test --release --bin truongphatdpi audio_speaker::tests::` | Không đụng test mic/DPI |
 | `src/cable.rs` | `cargo test --release --bin truongphatdpi cable::tests::` | Nhận diện PnP VB-CABLE |
 | `src/fan/*` (`mod.rs`, `panel.rs`, `runtime.rs`, `Bridge.cs`, `Ec.cs`) | `cargo test --release --bin truongphatdpi fan::` (+ chụp `TRUONGPHAT_PAGE=fan` nếu sửa UI quạt) | Nếu sửa `Bridge.cs`/`Ec.cs` phải biên dịch lại `assets/fan-engine/Bridge.exe` và cập nhật `runtime.rs` trước khi build |
 | `src/doh.rs`, `src/dns_proxy.rs` | `cargo test --release --bin truongphatdpi doh::tests::` + `--dns-test` | Kiểm tra DoH qua IP trực tiếp |
@@ -81,8 +80,8 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
   - Giao diện kỹ thuật **Graphite** (`DECK` `#121315`, `WELL` `#141517`, `BG` `#18191B`, `PANEL` `#1F2023`, `ACCENT` `#589DF6`, `ACCENT_FILL` `#2B6CB0`), 3 tab: `Page::Steam` (`draw_dpi_page`), `Page::Audio` (`draw_audio_page`), `Page::Fan` (`FanDeck::show`).
   - Biến môi trường UI/test: `TRUONGPHAT_PAGE`, `TRUONGPHAT_SCREENSHOT`, `TRUONGPHAT_SCROLL`, `TRUONGPHAT_PROMO`, `TRUONGPHAT_AUTOON`, `TRUONGPHAT_MINIMIZED`, `TRUONGPHAT_NO_AUTOUPDATE`, `TRUONGPHAT_FRAMELOG`.
   - Bắt buộc tuân thủ `anti-ai-design`: bo góc điều khiển `RADIUS_CTRL = 3.0` (`<= 4px`), tối đa 1 nút `ACCENT_FILL` mỗi khung, không dùng `·` (`\u{00B7}`), ` — `, `→`, hoặc emoji trong chuỗi UI; mọi `ComboBox` chọn tên thiết bị dùng `.truncate()` trong `audio_combo` để không đẩy tràn cột.
-  - Chu kỳ `request_repaint_after`: `1200 ms` (ẩn khay), `25 ms` (đang chờ chụp), `33 ms` (30 FPS khi ở tab Âm thanh / probe / thu-phát thử), `120 ms` (đang tải update), `400 ms` (khi dịch vụ chạy ở tab khác), `700 ms` (khi rảnh).
-  - Thành phần tab Âm thanh trong `App`: `draw_speaker_card`, `draw_mic_card`, `draw_voice_test_card`, `draw_voice_test`, `PeakHold` (giữ đỉnh 1.2s + đèn `CLIP` 1.8s), `db_meter_pro`, `denoise_strip`, `draw_waveform_compare`, `sync_mic_probe`, `toggle_live_monitor`, `resolve_monitor_speaker`, `trigger_voice_reprocess`, `rebind_audio_settings`, `routes_collide`.
+  - Chu kỳ `request_repaint_after`: `1200 ms` (ẩn khay), `25 ms` (đang chờ chụp), `33 ms` (30 FPS khi ở tab Mic / probe / thu-phát thử), `120 ms` (đang tải update), `400 ms` (khi dịch vụ chạy ở tab khác), `700 ms` (khi rảnh).
+  - Thành phần tab Mic trong `App`: `draw_mic_card`, `draw_voice_test_card`, `draw_voice_test`, `PeakHold` (giữ đỉnh 1.2s + đèn `CLIP` 1.8s), `db_meter_pro`, `denoise_strip`, `draw_waveform_compare`, `sync_mic_probe`, `toggle_live_monitor`, `resolve_monitor_speaker`, `trigger_voice_reprocess`, `rebind_audio_settings`.
 - **`src/tray.rs`**:
   - `Tray`, `TrayEvent`: chạy cửa sổ ẩn + `Shell_NotifyIconW` trên thread Win32 riêng để không đụng `eframe` event loop; ẩn cửa sổ bằng thu nhỏ + `WS_EX_TOOLWINDOW` (tránh `eframe/glow` ăn 100% CPU); tự đăng ký lại khi nhận `TaskbarCreated`.
 - **`src/updater.rs`**:
@@ -90,7 +89,7 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
   - `download_with_progress`: tải về `%LOCALAPPDATA%\TRUONGPHATTOOL\update\TRUONGPHATDPI-<ver>.exe.tmp`, xác thực dung lượng và header `MZ`.
   - `install_and_restart_ext` / `install_and_restart`: chỉ chạy khi engine đã tắt; tạo script nền hoán đổi `.exe` -> khởi động lại.
 
-### 2.3. Hệ thống Âm thanh, Khử ồn AI & Chia loa — `src/audio.rs`, `src/voice_test.rs`, `src/audio_speaker.rs`, `src/cable.rs`
+### 2.3. Hệ thống Mic, Khử ồn AI — `src/audio.rs`, `src/voice_test.rs`, `src/cable.rs`
 - **`src/audio.rs`**:
   - Chuẩn xử lý nội bộ **48 kHz (`SR`), block 480 mẫu (`FRAME` = 10 ms)** dùng **DeepFilterNet 3** (`create_df_model`, `cached_df_params`).
   - **Phân hóa 4 chế độ (`MicPreset` + `apply_preset_to_df`)**:
@@ -106,8 +105,6 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
   - Thu mẫu 5 giây hoàn toàn trong RAM: `CaptureJob::start(mic_name, params, channel_mode)` phát progress và mức RMS/Peak trực tiếp, tạo `VoiceTake { raw: Arc<Vec<f32>>, cleaned, raw_env, clean_env (WAVEFORM_BINS=96), avg_nr_db, params }`.
   - `ReprocessJob` + `enhance_with_params`: khi người dùng đổi cấu hình lọc/EQ/gate/gain mà chưa cần thu lại, xử lý lại ngay từ `take.raw`.
   - `TestPlayer::play_on`: phát lại bản Gốc (`raw`) hoặc Bản sạch (`cleaned`) ra loa thật (tránh `cable::destination`), trả `playback_progress()`.
-- **`src/audio_speaker.rs`**:
-  - `Splitter`: WASAPI loopback thu từ `speaker_source` + `MmcssGuard::enter()`, ITU downmix đa kênh (3ch/4ch/5.1/7.1) về stereo, tính `SpeakerMeters` (`level_db`, `peak_db`, `src_rate`, `src_channels`, `health`), `SilenceTracker` chèn keepalive khi im lặng, chia ra tới 8 `Sink` qua `Resampler` + tự phục hồi kết nối, `build_output` có dung sai 40 ms khi buffer cạn thoáng qua, báo lỗi thực qua `diagnostics::flag_output_stream_error`.
 - **`src/cable.rs`**:
   - Nhúng `assets/VBCABLE_Driver_Pack46.zip`; `install()` giải nén và chạy bộ cài chính chủ với quyền Admin; `source()` (`CABLE Output`) và `destination()` (`CABLE Input`) chuẩn hóa tiền tố PnP `(N- VB-Audio Virtual Cable)`.
 
@@ -129,7 +126,7 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
 - **`src/fan/Bridge.cs` & `src/fan/Ec.cs`**: `Bridge.exe` quét CPU/GPU/SuperIO/RAM, điều khiển ASUS WMI (`AsusAtkWmi_WMNB`), Lenovo WMI (`LENOVO_GAMEZONE_DATA`), SuperIO/GPU PWM (tự nhả về Auto khi `>= 80 °C` hoặc mất watchdog 6s), và MSI EC trực tiếp (`Ec`: cổng ACPI `0x62/0x66` qua `PawnIOLib.dll`, đọc profile từ `%LOCALAPPDATA%\TRUONGPHATTOOL\fan-profiles.json`, hỗ trợ 1 & 2 quạt + Cooler Boost).
 
 ### 2.6. Chẩn đoán & Sổ lỗi — `src/diagnostics.rs`, `diagnostics/`
-- **`src/diagnostics.rs`**: `Code` (`panic`, `startup`, `admin`, `driver`, `dns`, `engine_start`, `engine_exit`, `engine_recovery`, `mic`, `mic_stream`, `output_stream`, `denoise`, `speaker`, `cable`, `fan`, `heartbeat`, `update_check`, `update_download`, `update_apply`, `test`). Mặc định opt-in tắt (`config.json`); thu thập phần cứng (`specs()`, không gửi serial); khử trùng lặp mỗi `(code, line)` trong 600s; `flag_mic_stream_error` / `flag_output_stream_error` bỏ qua lỗi rút thiết bị hoặc exclusive-mode qua `is_user_or_exclusive_audio_err` rồi gửi về Worker kèm `detail` (tối đa 240 ký tự).
+- **`src/diagnostics.rs`**: `Code` (`panic`, `startup`, `admin`, `driver`, `dns`, `engine_start`, `engine_exit`, `engine_recovery`, `mic`, `mic_stream`, `output_stream`, `denoise`, `cable`, `fan`, `heartbeat`, `update_check`, `update_download`, `update_apply`, `test`). Mặc định opt-in tắt (`config.json`); thu thập phần cứng (`specs()`, không gửi serial); khử trùng lặp mỗi `(code, line)` trong 600s; `flag_mic_stream_error` / `flag_output_stream_error` bỏ qua lỗi rút thiết bị hoặc exclusive-mode qua `is_user_or_exclusive_audio_err` rồi gửi về Worker kèm `detail` (tối đa 240 ký tự).
 - **`diagnostics/`**: Cloudflare Worker (`worker.mjs`, `api.mjs`, `panel.html`, D1 `schema.sql` / `migrate*.sql`, test `test.mjs`). Hỗ trợ `/v1/events`, `/v1/fan-profiles`, `/api/overview?days=1|7|30`, và trang quản trị tại `https://truongphatdpi-reports.bangachieu2.workers.dev/`.
 
 ---
@@ -138,7 +135,7 @@ Tài liệu chuẩn cho **mọi agent và kỹ sư**: tra cứu chính xác vị
 
 ### Dữ liệu trên máy người dùng
 - `%LOCALAPPDATA%\TRUONGPHATTOOL\app.log`: Log khởi động, UAC, audio, DNS, cập nhật, panic.
-- `%LOCALAPPDATA%\TRUONGPHATTOOL\audio.json`: Cấu hình thiết bị, DSP (`preset`, `voice_tone`, `voice_leveler`, `channel_mode`, `mic_gain_db`, `noise_gate`, `auto_start_*`), speaker gain.
+- `%LOCALAPPDATA%\TRUONGPHATTOOL\audio.json`: Cấu hình thiết bị, DSP (`preset`, `voice_tone`, `voice_leveler`, `channel_mode`, `mic_gain_db`, `noise_gate`, `auto_start_mic`).
 - `%LOCALAPPDATA%\TRUONGPHATTOOL\config.json` & `install_id`: Trạng thái opt-in báo lỗi & định danh ẩn danh ngẫu nhiên.
 - `%LOCALAPPDATA%\TRUONGPHATTOOL\fan-profiles.json`: Cache profile quạt MSI EC tải từ `/v1/fan-profiles`.
 - `%LOCALAPPDATA%\TRUONGPHATTOOL\windivert\` & `update\`: Driver WinDivert cố định và file tải tự cập nhật.

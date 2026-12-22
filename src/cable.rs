@@ -24,7 +24,7 @@ fn strip_pnp_index(inner: &str) -> &str {
 }
 
 fn is_standard_cable(name: &str, prefix: &str) -> bool {
-    let low = name.trim().to_ascii_lowercase();
+    let low = name.trim().to_lowercase();
     let Some(rest) = low.strip_prefix(prefix) else {
         return false;
     };
@@ -37,6 +37,48 @@ fn is_standard_cable(name: &str, prefix: &str) -> bool {
 
 pub fn source(name: &str) -> bool {
     is_standard_cable(name, "cable output")
+        || is_standard_cable(name, "micro khử ồn")
+        || is_standard_cable(name, &FILTERED_MIC_NAME.to_lowercase())
+}
+
+/// Tên hiển thị của đầu ra VB-CABLE trong TikTok LIVE Studio / OBS.
+pub const FILTERED_MIC_NAME: &str = "Mic đã lọc";
+const DESC_VALUE: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},2";
+const FRIENDLY_VALUE: &str = "{a45c254e-df1c-4efd-8020-67d146a850e0},14";
+const IFACE_VALUE: &str = "{b3f8fa53-0004-438e-9003-51a46e139bfc},6";
+
+/// Đổi tên đầu thu `CABLE Output` của VB-CABLE chuẩn thành `label`
+/// (`None` = trả về tên gốc). Cần quyền quản trị. Trả `Ok(true)` nếu có đổi.
+pub fn rename_output(label: Option<&str>) -> io::Result<bool> {
+    use winreg::{enums::*, RegKey};
+    let base = RegKey::predef(HKEY_LOCAL_MACHINE).open_subkey_with_flags(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Capture",
+        KEY_READ,
+    )?;
+    let target = label.unwrap_or("CABLE Output");
+    let mut changed = false;
+    for guid in base.enum_keys().flatten() {
+        let Ok(props) = base.open_subkey_with_flags(
+            format!(r"{guid}\Properties"),
+            KEY_READ | KEY_WRITE,
+        ) else {
+            continue;
+        };
+        let iface: String = props.get_value(IFACE_VALUE).unwrap_or_default();
+        if strip_pnp_index(iface.trim()).to_lowercase() != "vb-audio virtual cable" {
+            continue;
+        }
+        let desc: String = props.get_value(DESC_VALUE).unwrap_or_default();
+        let dl = desc.trim().to_lowercase();
+        let ours = dl == "cable output" || dl == FILTERED_MIC_NAME.to_lowercase();
+        if !ours || desc.trim() == target {
+            continue;
+        }
+        props.set_value(DESC_VALUE, &target)?;
+        let _ = props.set_value(FRIENDLY_VALUE, &format!("{target} ({})", iface.trim()));
+        changed = true;
+    }
+    Ok(changed)
 }
 
 pub fn destination(name: &str) -> bool {
@@ -172,6 +214,11 @@ mod tests {
     #[test]
     fn standard_cable_pair_only() {
         assert!(source("CABLE Output (VB-Audio Virtual Cable)"));
+        assert!(source("Mic đã lọc (VB-Audio Virtual Cable)"));
+        assert!(!destination("Mic đã lọc (VB-Audio Virtual Cable)"));
+        assert!(source("Micro khử ồn (VB-Audio Virtual Cable)"));
+        assert!(source("  MICRO KHỬ ỒN (2- VB-Audio Virtual Cable)  "));
+        assert!(!destination("Micro khử ồn (VB-Audio Virtual Cable)"));
         assert!(destination("CABLE Input (VB-Audio Virtual Cable)"));
         assert!(!destination("CABLE In 16ch (VB-Audio Virtual Cable)"));
         assert!(!destination("CABLE-A Input (VB-Audio Cable A)"));

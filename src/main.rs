@@ -11,7 +11,6 @@ mod cable;
 mod diagnostics;
 mod fan;
 mod audio;
-mod audio_speaker;
 mod autostart;
 mod dns_proxy;
 mod doh;

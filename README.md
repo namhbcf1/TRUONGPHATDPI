@@ -1,6 +1,6 @@
 # TRUONGPHATDPI — bản Rust
 
-Gỡ chặn DPI cho Steam, đồng thời xử lý mic và định tuyến âm thanh loa/mic.
+Gỡ chặn DPI cho Steam, đồng thời lọc ồn và định tuyến mic.
 Bản 1.1.1 phát hành dưới dạng **một file EXE Windows duy nhất**; model khử ồn
 DeepFilterNet 3 được nhúng để dùng offline. EXE hiện khoảng **21 MiB** (lớn hơn
 v1.0.8 nhưng vẫn dưới giới hạn 25 MiB/file của Cloudflare Pages).
@@ -64,19 +64,17 @@ Mở **Chẩn đoán và báo lỗi** ở cuối mỗi tab. Tính năng mặc đ
 - App giữ tối đa 80 báo cáo chờ gửi trong thư mục reports của TRUONGPHATTOOL, bỏ báo cáo quá 7 ngày khi chạy, và bỏ qua lỗi giống nhau trong 10 phút trong cùng phiên. Tắt gửi để xóa hàng chờ. Báo cáo đã nhận vẫn được tổng hợp trong 30 ngày, tác vụ hằng ngày dọn dữ liệu cũ.
 - Một số sự cố như mất điện, treo cứng, Windows buộc đóng hoặc lỗi trước khi khởi tạo không tạo được báo cáo. Dữ liệu từ máy khách chưa xác thực, cần kiểm chứng trước khi sửa và phát hành qua GitHub.
 
-## Âm thanh
+## Mic
 
 - **Mic:** chọn mic nguồn, thêm/xoá tối đa 8 cổng đích, bốn preset khử ồn; DeepFilterNet 3 chạy offline.
 - Thu thử mic trong **5 giây**, nghe A/B **Raw** và **Đã khử ồn**; bản thử chỉ giữ trong RAM, không ghi file.
 - Nút **Thu nhỏ xuống khay** đưa cửa sổ xuống icon khay; nhấp icon để mở lại.
-- **Loa:** bắt âm thanh đang phát của loa mặc định Windows (WASAPI loopback) hoặc loa được chọn, rồi phát ra nhiều loa/capture card.
-- Hai nhánh có nút **Bắt đầu/Dừng** riêng, không tự đổi mic mặc định Windows và không tự chạy audio lúc mở app.
 - Audio chạy độc lập với phiên WinDivert/DoH: bật hoặc dừng audio không làm tắt phiên DPI.
 - Cấu hình audio được lưu riêng trong `%LOCALAPPDATA%\TRUONGPHATTOOL\audio.json`.
 
 ### Mic đã lọc cho TikTok LIVE Studio
 
-1. Trong **Âm thanh → Micro**, nếu máy chưa có cáp ảo, bấm **Cài VB-CABLE**. Bộ cài x64 có sẵn trong app. Chọn **Install Driver**, khởi động lại Windows và mở lại app.
+1. Trong **Mic → Micro**, nếu máy chưa có cáp ảo, bấm **Cài VB-CABLE**. Bộ cài x64 có sẵn trong app. Chọn **Install Driver**, khởi động lại Windows và mở lại app.
 2. Chọn mic thật ở **Mic nguồn**. Bấm **Xuất mic sang TikTok** để thay danh sách mic đích bằng **CABLE Input**. Chọn **Cân bằng** rồi bấm **Bắt đầu mic**.
 3. Kiểm tra trạng thái **DeepFilterNet 3** và đồng hồ **Ra**. Trong LIVE Studio chọn **CABLE Output (VB-Audio Virtual Cable)** làm mic duy nhất. Thử tắt khử ồn của LIVE Studio nếu giọng bị ngắt hoặc méo.
 4. Nếu chỉ thấy một đầu cáp, kiểm tra thiết bị phát và ghi trong Windows rồi bấm **Làm mới thiết bị**. Giữ app chạy trong lúc live.

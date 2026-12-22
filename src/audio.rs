@@ -343,8 +343,6 @@ impl Drop for MmcssGuard {
 pub struct AudioSettings {
     pub microphone: String,
     pub mic_outputs: Vec<String>,
-    pub speaker_source: String,
-    pub speaker_outputs: Vec<String>,
     pub preset: MicPreset,
     pub mic_gain_pct: u32,
     pub mic_gain_db: Option<f32>,
@@ -353,8 +351,6 @@ pub struct AudioSettings {
     pub voice_leveler: VoiceLeveler,
     pub channel_mode: MicChannelMode,
     pub auto_start_mic: bool,
-    pub auto_start_speaker: bool,
-    pub speaker_gain_pct: u32,
 }
 
 impl Default for AudioSettings {
@@ -362,8 +358,6 @@ impl Default for AudioSettings {
         Self {
             microphone: String::new(),
             mic_outputs: vec![String::new()],
-            speaker_source: String::new(),
-            speaker_outputs: Vec::new(),
             preset: MicPreset::Balanced,
             mic_gain_pct: 100,
             mic_gain_db: None,
@@ -372,8 +366,6 @@ impl Default for AudioSettings {
             voice_leveler: VoiceLeveler::Gentle,
             channel_mode: MicChannelMode::Auto,
             auto_start_mic: false,
-            auto_start_speaker: false,
-            speaker_gain_pct: 100,
         }
     }
 }
@@ -704,6 +696,8 @@ fn cable_direction_tag(key: &str) -> Option<bool> {
     } else if key.contains("cable output")
         || key.contains("cable out ")
         || key.starts_with("cable out(")
+        || key.contains("micro khử ồn")
+        || key.contains("mic đã lọc")
     {
         Some(false)
     } else {
@@ -718,6 +712,8 @@ fn is_cable_like(key: &str) -> bool {
         || key.contains("cable in")
         || key.contains("cable out")
         || key.contains("cable-")
+        || key.contains("micro khử ồn")
+        || key.contains("mic đã lọc")
 }
 
 fn crosses_cable_endpoints(want_key: &str, got_key: &str) -> bool {
@@ -1069,92 +1065,6 @@ impl Drop for ComMtaGuard {
     }
 }
 
-/// Ensures Windows CapabilityAccessManager, AppPrivacy policy, and camsvc allow desktop apps
-/// like TRUONGPHATDPI to open the microphone cleanly without E_ACCESSDENIED (0x80070005).
-pub(crate) fn ensure_windows_mic_access() {
-    use winreg::enums::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, KEY_WRITE};
-    use winreg::RegKey;
-
-    let allow_consent = |root: &RegKey, path: &str| {
-        if let Ok((k, _)) = root.create_subkey(path) {
-            let cur = k.get_value::<String, _>("Value").unwrap_or_default();
-            if cur.trim().is_empty() || cur.eq_ignore_ascii_case("Deny") {
-                let _ = k.set_value("Value", &"Allow");
-            }
-        }
-    };
-    let allow_nonpackaged_self = |root: &RegKey, base_path: &str| {
-        let exe_key_hint = std::env::current_exe()
-            .ok()
-            .map(|p| p.to_string_lossy().replace('\\', "#").to_ascii_lowercase())
-            .unwrap_or_default();
-        if let Ok(np) = root.open_subkey_with_flags(base_path, KEY_READ | KEY_WRITE) {
-            for sub_name in np.enum_keys().flatten() {
-                let low = sub_name.to_ascii_lowercase();
-                if low.contains("truongphatdpi.exe")
-                    || (!exe_key_hint.is_empty() && low == exe_key_hint)
-                {
-                    if let Ok(sub) = np.open_subkey_with_flags(&sub_name, KEY_READ | KEY_WRITE) {
-                        let cur = sub.get_value::<String, _>("Value").unwrap_or_default();
-                        if cur.trim().eq_ignore_ascii_case("Deny") {
-                            let _ = sub.set_value("Value", &"Allow");
-                        }
-                    }
-                }
-            }
-        }
-    };
-
-    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
-    allow_consent(
-        &hkcu,
-        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
-    );
-    allow_consent(
-        &hkcu,
-        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
-    );
-    allow_nonpackaged_self(
-        &hkcu,
-        r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
-    );
-
-    if crate::elevate::is_admin() {
-        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
-        allow_consent(
-            &hklm,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
-        );
-        allow_consent(
-            &hklm,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
-        );
-        allow_nonpackaged_self(
-            &hklm,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
-        );
-        if let Ok(pol) = hklm.open_subkey_with_flags(
-            r"SOFTWARE\Policies\Microsoft\Windows\AppPrivacy",
-            KEY_READ | KEY_WRITE,
-        ) {
-            if let Ok(v) = pol.get_value::<u32, _>("LetAppsAccessMicrophone") {
-                if v != 1 {
-                    let _ = pol.delete_value("LetAppsAccessMicrophone");
-                }
-            }
-            let _ = pol.delete_value("LetAppsAccessMicrophone_ForceDenyTheseApps");
-        }
-        if let Ok(svc) = hklm.open_subkey_with_flags(
-            r"SYSTEM\CurrentControlSet\Services\camsvc",
-            KEY_READ | KEY_WRITE,
-        ) {
-            if svc.get_value::<u32, _>("Start").ok() == Some(4) {
-                let _ = svc.set_value("Start", &3u32);
-            }
-        }
-    }
-}
-
 pub(crate) fn is_user_or_exclusive_audio_err(msg: &str) -> bool {
     let low = msg.to_ascii_lowercase();
     [
@@ -1199,7 +1109,7 @@ pub(crate) fn explain_mic_open_error(mic_name: &str, raw: &str) -> String {
     .any(|p| low.contains(p))
     {
         return format!(
-            "Không mở được mic \"{mic_name}\": Thiết bị đang bị ứng dụng khác (như TikTok LIVE Studio / Discord / OBS) chiếm độc quyền hoặc Windows khoá quyền Micro. Hãy đổi Mic trong TikTok LIVE Studio sang \"CABLE Output\" trước (hoặc bỏ tích 'Exclusive Mode' trong Sound -> Recording -> Properties -> Advanced), rồi bấm Bắt đầu mic lại."
+            "Không mở được mic \"{mic_name}\": Thiết bị đang bị ứng dụng khác (như TikTok LIVE Studio / Discord / OBS) chiếm độc quyền hoặc Windows khoá quyền Micro. Hãy đổi Mic trong TikTok LIVE Studio sang \"Micro khử ồn\" / \"CABLE Output\" trước (hoặc bỏ tích 'Exclusive Mode' trong Sound -> Recording -> Properties -> Advanced), rồi bấm Bắt đầu mic lại."
         );
     }
     if low.contains("0x88890004")
@@ -2070,7 +1980,6 @@ fn start_mic_capture_inner(
     caller_stop: Arc<AtomicBool>,
     opts: CaptureOptions,
 ) -> Result<MicCaptureHandle> {
-    ensure_windows_mic_access();
 
     let worker_stop = Arc::new(AtomicBool::new(false));
     let (ready_tx, ready_rx) = mpsc::sync_channel::<Result<(u32, usize, u8), String>>(1);
@@ -2618,7 +2527,6 @@ impl Drop for MicInputProbe {
 }
 
 pub fn cli_mic_selftest() -> Result<String> {
-    ensure_windows_mic_access();
     let (inputs, _, default_mic, _) = devices();
     anyhow::ensure!(!inputs.is_empty(), "Không có thiết bị mic nào được kết nối");
     let chosen = inputs
@@ -4173,13 +4081,11 @@ mod tests {
         let settings = AudioSettings::default();
         assert_eq!(settings.mic_outputs.len(), 1);
         assert!(settings.mic_outputs.iter().all(String::is_empty));
-        assert!(settings.speaker_outputs.is_empty());
         assert_eq!(settings.effective_mic_gain_db(), 0.0);
         assert_eq!(settings.voice_tone, VoiceTone::Natural);
         assert_eq!(settings.voice_leveler, VoiceLeveler::Gentle);
         assert_eq!(settings.channel_mode, MicChannelMode::Auto);
         assert!(!settings.auto_start_mic);
-        assert!(!settings.auto_start_speaker);
 
         let legacy: AudioSettings = serde_json::from_str(
             r#"{"microphone":"Mic","mic_outputs":["CABLE"],"preset":"Balanced","mic_gain_pct":200,"noise_gate":"Medium"}"#,

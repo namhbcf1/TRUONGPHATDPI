@@ -37,7 +37,6 @@ pub enum Code {
     MicStream,
     OutputStream,
     Denoise,
-    Speaker,
     Cable,
     Fan,
     Heartbeat,

@@ -11,7 +11,6 @@ use crate::audio::{
     self, AudioMeters, AudioSettings, MicChannelMode, MicDspParams, MicInputProbe, MicPreset,
     MicRouter, NoiseGate, VoiceLeveler, VoiceTone,
 };
-use crate::audio_speaker::Splitter as SpeakerSplitter;
 use crate::domains::{self, Group, Report, State};
 use crate::session::Session;
 use crate::tray::{Tray, TrayEvent};
@@ -54,13 +53,6 @@ enum MsgKind {
     Ok,
     Warn,
     Err,
-}
-
-/// Thông báo âm thanh thuộc mục nào của trang.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AudioScope {
-    Speaker,
-    Mic,
 }
 
 pub struct App {
@@ -108,7 +100,7 @@ pub struct App {
     /// Có lệnh BẬT bị hoãn vì đang bận — tự chạy khi rảnh.
     pending_start: bool,
     frame_count: u32,
-    /// Trang đang mở: DPI hoặc Âm thanh.
+    /// Trang đang mở: DPI hoặc Mic.
     page: Page,
     fan: Option<crate::fan::FanDeck>,
     /// Hook kiểm thử: ghim vị trí cuộn (px) khi chụp ảnh giao diện.
@@ -119,9 +111,7 @@ pub struct App {
     audio_inputs: Vec<String>,
     audio_outputs: Vec<String>,
     mic_router: Option<MicRouter>,
-    speaker_splitter: Option<SpeakerSplitter>,
     mic_start_rx: Option<Receiver<Result<MicRouter, String>>>,
-    speaker_start_rx: Option<Receiver<Result<SpeakerSplitter, String>>>,
     audio_meters: Option<std::sync::Arc<AudioMeters>>,
     mic_input_probe: Option<MicInputProbe>,
     mic_bypass: bool,
@@ -129,8 +119,6 @@ pub struct App {
     mic_monitor_only: bool,
     audio_status: String,
     audio_error: String,
-    /// Thông báo âm thanh thuộc mục nào — hiện ngay dưới mục đó, không ở cuối trang.
-    audio_scope: AudioScope,
     last_audio_refresh: Instant,
     voice_test_job: Option<CaptureJob>,
     voice_test_take: Option<VoiceTake>,
@@ -140,21 +128,19 @@ pub struct App {
     voice_test_status: String,
     peak_mic_in: PeakHold,
     peak_mic_out: PeakHold,
-    peak_speaker: PeakHold,
     screenshot_out: Option<std::path::PathBuf>,
     screenshot_requested: bool,
 }
 
 impl App {
     pub fn new(_cc: &eframe::CreationContext<'_>, tray: Tray) -> Self {
-        let (audio_inputs, audio_outputs, default_mic, default_speaker) = audio::devices();
+        let (audio_inputs, audio_outputs, default_mic, _) = audio::devices();
         let mut audio_settings = AudioSettings::load();
         rebind_audio_settings(
             &mut audio_settings,
             &audio_inputs,
             &audio_outputs,
             &default_mic,
-            &default_speaker,
         );
         audio_settings.save();
         let mut app = Self {
@@ -210,9 +196,7 @@ impl App {
             audio_inputs,
             audio_outputs,
             mic_router: None,
-            speaker_splitter: None,
             mic_start_rx: None,
-            speaker_start_rx: None,
             audio_meters: None,
             mic_input_probe: None,
             mic_bypass: false,
@@ -220,7 +204,6 @@ impl App {
             mic_monitor_only: false,
             audio_status: String::new(),
             audio_error: String::new(),
-            audio_scope: AudioScope::Speaker,
             last_audio_refresh: Instant::now(),
             voice_test_job: None,
             voice_test_take: None,
@@ -230,7 +213,6 @@ impl App {
             voice_test_status: "Chưa có bản thu thử".into(),
             peak_mic_in: PeakHold::default(),
             peak_mic_out: PeakHold::default(),
-            peak_speaker: PeakHold::default(),
             screenshot_out: std::env::var_os("TRUONGPHAT_SCREENSHOT").map(std::path::PathBuf::from),
             screenshot_requested: false,
         };
@@ -243,16 +225,6 @@ impl App {
             app.auto_on_pending = false;
         } else {
             app.check_updates(false);
-            if app.audio_settings.auto_start_speaker
-                && !app.audio_settings.speaker_source.is_empty()
-                && app
-                    .audio_settings
-                    .speaker_outputs
-                    .iter()
-                    .any(|d| !d.is_empty())
-            {
-                app.start_speaker_audio();
-            }
             if app.audio_settings.auto_start_mic
                 && !app.audio_settings.microphone.is_empty()
                 && app
@@ -496,7 +468,6 @@ impl App {
             job.cancel();
         }
         self.mic_router.take();
-        self.speaker_splitter.take();
         self.voice_test_player.take();
         self.voice_test_job.take();
         self.fan.take();
@@ -553,7 +524,6 @@ impl App {
             job.cancel();
         }
         self.mic_router.take();
-        self.speaker_splitter.take();
         self.voice_test_player.take();
         self.voice_test_job.take();
         self.fan.take();
@@ -1109,7 +1079,7 @@ impl App {
                 let tab_w = 104.0;
                 for (page, label) in [
                     (Page::Steam, "Steam"),
-                    (Page::Audio, "Âm thanh"),
+                    (Page::Audio, "Mic"),
                     (Page::Fan, "Quạt"),
                 ] {
                     if page_tab(ui, self.page == page, label, tab_w) && self.page != page {
@@ -1145,7 +1115,7 @@ impl App {
             if toolbar_button(ui, "Mở Steam Web (Chrome sạch)") {
                 self.open_clean_chrome();
             }
-            if toolbar_button(ui, "Mở tab Âm thanh") {
+            if toolbar_button(ui, "Mở tab Mic") {
                 self.page = Page::Audio;
                 self.fit_pending = true;
             }
@@ -1402,7 +1372,6 @@ fn rebind_audio_settings(
     inputs: &[String],
     outputs: &[String],
     default_mic: &str,
-    default_speaker: &str,
 ) -> bool {
     let mut changed = false;
     let next_mic = resolve_device(
@@ -1415,35 +1384,8 @@ fn rebind_audio_settings(
         settings.microphone = next_mic;
         changed = true;
     }
-    let next_speaker = resolve_device(
-        &settings.speaker_source,
-        default_speaker,
-        outputs,
-        crate::cable::destination,
-    );
-    if next_speaker != settings.speaker_source {
-        settings.speaker_source = next_speaker;
-        changed = true;
-    }
     changed |= rebind_output_list(&mut settings.mic_outputs, outputs, true);
-    changed |= rebind_output_list(&mut settings.speaker_outputs, outputs, true);
     changed
-}
-
-fn routes_collide(
-    mic_src: &str,
-    mic_outs: &[String],
-    spk_src: &str,
-    spk_outs: &[String],
-) -> bool {
-    let mic_outs_hit_spk = mic_outs.iter().any(|m_out| {
-        same_audio_device(m_out, spk_src)
-            || spk_outs.iter().any(|s_out| same_audio_device(m_out, s_out))
-    });
-    let spk_outs_hit_mic = spk_outs.iter().any(|s_out| same_audio_device(s_out, mic_src));
-    let cable_bridge = crate::cable::source(mic_src)
-        && spk_outs.iter().any(|s_out| crate::cable::destination(s_out));
-    mic_outs_hit_spk || spk_outs_hit_mic || cable_bridge
 }
 
 impl App {
@@ -1456,7 +1398,20 @@ impl App {
         if force_rebind {
             self.stop_mic_probe();
         }
-        let (inputs, outputs, default_mic, default_speaker) = audio::devices();
+        // Đặt tên CABLE Output thành "Mic đã lọc" để không lẫn với mic VB-CABLE của app khác.
+        static RENAMED_ONCE: std::sync::atomic::AtomicBool =
+            std::sync::atomic::AtomicBool::new(false);
+        if (force_rebind || !RENAMED_ONCE.load(std::sync::atomic::Ordering::Relaxed))
+            && crate::elevate::is_admin()
+        {
+            RENAMED_ONCE.store(true, std::sync::atomic::Ordering::Relaxed);
+            match crate::cable::rename_output(Some(crate::cable::FILTERED_MIC_NAME)) {
+                Ok(true) => crate::elevate::log("cable: đã đổi tên CABLE Output thành Mic đã lọc"),
+                Ok(false) => {}
+                Err(e) => crate::elevate::log(&format!("cable: đổi tên mic thất bại: {e}")),
+            }
+        }
+        let (inputs, outputs, default_mic, _) = audio::devices();
         let list_changed = inputs != self.audio_inputs || outputs != self.audio_outputs;
         if !list_changed && !force_rebind {
             return;
@@ -1466,9 +1421,7 @@ impl App {
             self.audio_outputs = outputs;
         }
         let prev_mic = self.audio_settings.microphone.clone();
-        let prev_spk = self.audio_settings.speaker_source.clone();
         let prev_mic_outs = self.audio_settings.mic_outputs.clone();
-        let prev_spk_outs = self.audio_settings.speaker_outputs.clone();
         let preserve_mic =
             (self.mic_router.is_some() || self.mic_start_rx.is_some()) && !prev_mic.is_empty();
         if rebind_audio_settings(
@@ -1476,15 +1429,12 @@ impl App {
             &self.audio_inputs,
             &self.audio_outputs,
             &default_mic,
-            &default_speaker,
         ) {
             if preserve_mic && !same_audio_device(&self.audio_settings.microphone, &prev_mic) {
                 self.audio_settings.microphone = prev_mic.clone();
             }
             if self.audio_settings.microphone != prev_mic
-                || self.audio_settings.speaker_source != prev_spk
                 || self.audio_settings.mic_outputs != prev_mic_outs
-                || self.audio_settings.speaker_outputs != prev_spk_outs
             {
                 self.audio_settings.save();
             }
@@ -1538,16 +1488,11 @@ impl App {
                 "Không có loa/tai nghe thật nào khác cổng mic để nghe trực tiếp.".into(),
             );
         }
-        let preferred = (!self.audio_settings.speaker_source.is_empty()
-            && candidates
-                .iter()
-                .any(|c| same_audio_device(c, &self.audio_settings.speaker_source)))
-        .then_some(self.audio_settings.speaker_source.as_str());
-        audio::pick_real_output_name(preferred, None, &candidates).map_err(|e| format!("{e:#}"))
+        audio::pick_real_output_name(None, Some(&audio::devices().3), &candidates)
+            .map_err(|e| format!("{e:#}"))
     }
 
     fn start_mic_audio(&mut self) {
-        self.audio_scope = AudioScope::Mic;
         if self.audio_settings.microphone.is_empty() {
             self.audio_error = "Chọn mic trước.".into();
             return;
@@ -1576,19 +1521,6 @@ impl App {
             && destinations.iter().any(|d| crate::cable::destination(d))
         {
             self.audio_error = "Chọn mic thật làm nguồn để tránh vòng lặp VB-CABLE.".into();
-            return;
-        }
-        if (self.speaker_splitter.is_some() || self.speaker_start_rx.is_some())
-            && routes_collide(
-                &self.audio_settings.microphone,
-                &destinations,
-                &self.audio_settings.speaker_source,
-                &self.audio_settings.speaker_outputs,
-            )
-        {
-            self.audio_error =
-                "Mic và chia loa đang dùng chung cổng; đổi một tuyến để tránh vòng lặp tiếng."
-                    .into();
             return;
         }
         if !self.mic_monitor_only && (self.mic_start_rx.is_some() || self.mic_router.is_some()) {
@@ -1632,7 +1564,6 @@ impl App {
     }
 
     fn toggle_live_monitor(&mut self) {
-        self.audio_scope = AudioScope::Mic;
         if self.mic_start_rx.is_some() {
             if self.mic_monitor_only {
                 self.stop_mic_audio();
@@ -1713,75 +1644,8 @@ impl App {
         self.mic_monitor_wanted = false;
         self.peak_mic_in.reset();
         self.peak_mic_out.reset();
-        self.audio_scope = AudioScope::Mic;
         self.audio_error.clear();
         self.audio_status = "Mic đã dừng".into();
-    }
-
-    fn start_speaker_audio(&mut self) {
-        self.audio_scope = AudioScope::Speaker;
-        if self.audio_settings.speaker_source.is_empty() {
-            self.audio_error =
-                "Không tìm thấy loa nguồn mặc định; bấm Làm mới rồi chọn loa.".into();
-            return;
-        }
-        let destinations: Vec<String> = self
-            .audio_settings
-            .speaker_outputs
-            .iter()
-            .filter(|name| !name.is_empty())
-            .cloned()
-            .collect();
-        if destinations.is_empty() {
-            self.audio_error = "Thêm ít nhất một loa/capture card đích.".into();
-            return;
-        }
-        if destinations
-            .iter()
-            .any(|d| same_audio_device(&self.audio_settings.speaker_source, d))
-        {
-            self.audio_error =
-                "Loa nguồn và loa đích đang trùng nhau; đổi một tuyến để tránh vòng lặp tiếng."
-                    .into();
-            return;
-        }
-        if (self.mic_router.is_some() || self.mic_start_rx.is_some())
-            && routes_collide(
-                &self.audio_settings.microphone,
-                &self.audio_settings.mic_outputs,
-                &self.audio_settings.speaker_source,
-                &destinations,
-            )
-        {
-            self.audio_error =
-                "Mic và chia loa đang dùng chung cổng; đổi một tuyến để tránh vòng lặp tiếng."
-                    .into();
-            return;
-        }
-        if self.speaker_start_rx.is_some() || self.speaker_splitter.is_some() {
-            return;
-        }
-        self.audio_error.clear();
-        self.audio_status = "Đang mở loopback loa…".into();
-        let source = self.audio_settings.speaker_source.clone();
-        let gain_pct = self.audio_settings.speaker_gain_pct;
-        let (tx, rx) = channel();
-        self.speaker_start_rx = Some(rx);
-        std::thread::spawn(move || {
-            let result = SpeakerSplitter::start(&source, &destinations, gain_pct);
-            let _ = tx.send(result);
-        });
-    }
-
-    fn stop_speaker_audio(&mut self) {
-        self.speaker_start_rx = None;
-        if let Some(splitter) = self.speaker_splitter.take() {
-            splitter.stop_async();
-        }
-        self.peak_speaker.reset();
-        self.audio_scope = AudioScope::Speaker;
-        self.audio_error.clear();
-        self.audio_status = "Chia loa đã dừng".into();
     }
 
     fn poll_audio_start(&mut self) {
@@ -1789,7 +1653,6 @@ impl App {
             match rx.try_recv() {
                 Ok(Ok(router)) => {
                     self.mic_start_rx = None;
-                    self.audio_scope = AudioScope::Mic;
                     self.audio_error = router.warnings().join(" | ");
                     self.mic_monitor_wanted = router
                         .meters
@@ -1808,7 +1671,6 @@ impl App {
                     self.mic_start_rx = None;
                     self.mic_monitor_only = false;
                     self.mic_monitor_wanted = false;
-                    self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic đã dừng".into();
                     if !audio::is_user_or_exclusive_audio_err(&error) {
                         report_detail(
@@ -1822,39 +1684,9 @@ impl App {
                     self.mic_start_rx = None;
                     self.mic_monitor_only = false;
                     self.mic_monitor_wanted = false;
-                    self.audio_scope = AudioScope::Mic;
                     self.audio_status = "Mic không khởi động được".into();
                     self.audio_error = "Luồng mở mic đã dừng bất ngờ.".into();
                     report(Code::Mic);
-                }
-                Err(std::sync::mpsc::TryRecvError::Empty) => {}
-            }
-        }
-        if let Some(rx) = &self.speaker_start_rx {
-            match rx.try_recv() {
-                Ok(Ok(splitter)) => {
-                    self.speaker_start_rx = None;
-                    self.audio_scope = AudioScope::Speaker;
-                    self.audio_error = splitter.warnings().join(" | ");
-                    self.speaker_splitter = Some(splitter);
-                    self.audio_status = "Chia loa đang chạy".into();
-                    self.audio_settings.save();
-                }
-                Ok(Err(error)) => {
-                    self.speaker_start_rx = None;
-                    if !audio::is_user_or_exclusive_audio_err(&error) {
-                        report_detail(Code::Speaker, &error);
-                    }
-                    self.audio_scope = AudioScope::Speaker;
-                    self.audio_status = "Chia loa đã dừng".into();
-                    self.audio_error = error;
-                }
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.speaker_start_rx = None;
-                    self.audio_scope = AudioScope::Speaker;
-                    self.audio_status = "Chia loa không khởi động được".into();
-                    self.audio_error = "Luồng loopback loa đã dừng bất ngờ.".into();
-                    report_detail(Code::Speaker, &self.audio_error);
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => {}
             }
@@ -1870,7 +1702,6 @@ impl App {
             .and_then(|router| router.take_error())
         {
             self.stop_mic_audio();
-            self.audio_scope = AudioScope::Mic;
             if !audio::is_user_or_exclusive_audio_err(&error) {
                 report_detail(
                     if error.contains("khử ồn") {
@@ -1883,21 +1714,8 @@ impl App {
             }
             self.audio_error = error;
         }
-        if let Some(error) = self
-            .speaker_splitter
-            .as_mut()
-            .and_then(|splitter| splitter.take_error())
-        {
-            self.stop_speaker_audio();
-            self.audio_scope = AudioScope::Speaker;
-            if !audio::is_user_or_exclusive_audio_err(&error) {
-                report_detail(Code::Speaker, &error);
-            }
-            self.audio_error = error;
-        }
         if self.page == Page::Audio
             && self.mic_start_rx.is_none()
-            && self.speaker_start_rx.is_none()
             && self.last_audio_refresh.elapsed() >= Duration::from_secs(3)
             && !ui.ctx().memory(|m| m.any_popup_open())
         {
@@ -1908,29 +1726,20 @@ impl App {
 
         let mut refresh = false;
         let mut mic_device_changed = false;
-        let mut speaker_device_changed = false;
         let mut live_changed = false;
         let mut bypass_changed = false;
         let mut monitor_toggle = false;
         let mut mic_action = false;
-        let mut speaker_action = false;
 
         if ui.available_width() >= 760.0 {
             ui.columns(2, |cols| {
-                cols[0].vertical(|ui| {
-                    self.draw_speaker_card(
-                        ui,
-                        &mut refresh,
-                        &mut speaker_device_changed,
-                        &mut live_changed,
-                        &mut speaker_action,
-                    );
-                    ui.add_space(10.0);
+                cols[1].vertical(|ui| {
                     self.draw_voice_test_card(ui);
                 });
-                cols[1].vertical(|ui| {
+                cols[0].vertical(|ui| {
                     self.draw_mic_card(
                         ui,
+                        &mut refresh,
                         &mut mic_device_changed,
                         &mut live_changed,
                         &mut bypass_changed,
@@ -1940,16 +1749,9 @@ impl App {
                 });
             });
         } else {
-            self.draw_speaker_card(
-                ui,
-                &mut refresh,
-                &mut speaker_device_changed,
-                &mut live_changed,
-                &mut speaker_action,
-            );
-            ui.add_space(10.0);
             self.draw_mic_card(
                 ui,
+                &mut refresh,
                 &mut mic_device_changed,
                 &mut live_changed,
                 &mut bypass_changed,
@@ -1971,9 +1773,6 @@ impl App {
             if let Some(probe) = &self.mic_input_probe {
                 probe.set_channel_mode(self.audio_settings.channel_mode);
             }
-            if let Some(splitter) = &self.speaker_splitter {
-                splitter.meters.set_gain_pct(self.audio_settings.speaker_gain_pct);
-            }
             self.trigger_voice_reprocess();
         }
         if bypass_changed {
@@ -1987,16 +1786,7 @@ impl App {
             self.stop_mic_probe();
             if self.mic_router.is_some() || self.mic_start_rx.is_some() {
                 self.stop_mic_audio();
-                self.audio_scope = AudioScope::Mic;
                 self.audio_status = "Đổi thiết bị mic: bấm Bắt đầu mic để áp dụng".into();
-            }
-        }
-        if speaker_device_changed {
-            self.audio_settings.save();
-            if self.speaker_splitter.is_some() || self.speaker_start_rx.is_some() {
-                self.stop_speaker_audio();
-                self.audio_scope = AudioScope::Speaker;
-                self.audio_status = "Đổi tuyến loa: bấm Bắt đầu loa để áp dụng".into();
             }
         }
         if refresh {
@@ -2014,180 +1804,13 @@ impl App {
                 self.start_mic_audio();
             }
         }
-        if speaker_action {
-            if self.speaker_splitter.is_some() || self.speaker_start_rx.is_some() {
-                self.stop_speaker_audio();
-            } else {
-                self.start_speaker_audio();
-            }
-        }
         self.sync_mic_probe();
-    }
-
-    fn draw_speaker_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        refresh: &mut bool,
-        device_changed: &mut bool,
-        live_changed: &mut bool,
-        speaker_action: &mut bool,
-    ) {
-        egui::Frame::none()
-            .fill(PANEL)
-            .stroke(Stroke::new(1.0_f32, HAIR))
-            .rounding(Rounding::same(RADIUS_CTRL))
-            .inner_margin(egui::Margin::symmetric(14.0, 12.0))
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(semi_text("Chia loa", 13.5).color(FG));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if toolbar_button(ui, "Làm mới thiết bị") {
-                            *refresh = true;
-                        }
-                        if let Some(splitter) = &self.speaker_splitter {
-                            let (rate, ch) = splitter.meters.stream_info();
-                            if rate > 0 {
-                                ui.label(
-                                    RichText::new(fmt_stream_badge(rate, ch, None))
-                                        .size(10.5)
-                                        .monospace()
-                                        .color(FG_MUTE),
-                                );
-                            }
-                        }
-                    });
-                });
-                ui.add_space(6.0);
-                rule(ui);
-                ui.add_space(8.0);
-                *device_changed |= audio_combo(
-                    ui,
-                    "Loa nguồn",
-                    "audio-speaker-source",
-                    &mut self.audio_settings.speaker_source,
-                    &self.audio_outputs,
-                );
-                ui.add_space(2.0);
-                let mut remove_speaker = None;
-                for (index, destination) in self.audio_settings.speaker_outputs.iter_mut().enumerate() {
-                    ui.horizontal(|ui| {
-                        *device_changed |= audio_combo(
-                            ui,
-                            &format!("Loa {}", index + 1),
-                            ("audio-speaker-dest", index),
-                            destination,
-                            &self.audio_outputs,
-                        );
-                        if icon_button(ui, "Xoá").clicked() {
-                            remove_speaker = Some(index);
-                        }
-                    });
-                }
-                if let Some(index) = remove_speaker {
-                    self.audio_settings.speaker_outputs.remove(index);
-                    *device_changed = true;
-                }
-                if self.audio_settings.speaker_outputs.len() < 8
-                    && add_button(ui, "+ Thêm loa / capture card")
-                {
-                    let next_dev = self
-                        .audio_outputs
-                        .iter()
-                        .find(|d| {
-                            !same_audio_device(d, &self.audio_settings.speaker_source)
-                                && !self
-                                    .audio_settings
-                                    .speaker_outputs
-                                    .iter()
-                                    .any(|existing| same_audio_device(existing, d))
-                        })
-                        .cloned()
-                        .unwrap_or_default();
-                    self.audio_settings.speaker_outputs.push(next_dev);
-                    *device_changed = true;
-                }
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    ui.add_sized(
-                        [98.0, 22.0],
-                        egui::Label::new(reg_text("Âm lượng loa", 11.5).color(FG_DIM)),
-                    );
-                    let mut pct = self.audio_settings.speaker_gain_pct;
-                    if ui
-                        .add(
-                            egui::Slider::new(&mut pct, 0..=150)
-                                .suffix("%")
-                                .show_value(true),
-                        )
-                        .changed()
-                    {
-                        self.audio_settings.speaker_gain_pct = pct;
-                        *live_changed = true;
-                    }
-                });
-                ui.add_space(4.0);
-                if ui
-                    .checkbox(&mut self.audio_settings.auto_start_speaker, "Tự chạy khi mở app")
-                    .changed()
-                {
-                    *live_changed = true;
-                }
-                ui.add_space(6.0);
-                rule(ui);
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let active = self.speaker_splitter.is_some();
-                    let starting = self.speaker_start_rx.is_some();
-                    let (label, color) = if let Some(splitter) = &self.speaker_splitter {
-                        match splitter.meters.health_state() {
-                            1 => ("Đang kết nối lại loa nguồn...", AMBER),
-                            2 => ("Đang kết nối lại cổng loa...", AMBER),
-                            3 => ("Lỗi chia loa", RED),
-                            _ => ("Đang chia loa", GREEN),
-                        }
-                    } else if starting {
-                        ("Đang mở loa...", AMBER)
-                    } else {
-                        ("Loa đang tắt", FG_MUTE)
-                    };
-                    status_line(ui, label, color);
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if active || starting {
-                            *speaker_action = action_button(ui, "Dừng loa", RED);
-                        } else {
-                            *speaker_action = action_button(ui, "Bắt đầu loa", ACCENT_FILL);
-                        }
-                    });
-                });
-                if self.audio_scope == AudioScope::Speaker {
-                    if !self.audio_error.is_empty() {
-                        ui.add_space(6.0);
-                        if self.speaker_splitter.is_some() {
-                            warn_note(ui, &self.audio_error);
-                        } else {
-                            error_note(ui, &self.audio_error);
-                        }
-                    } else if !self.audio_status.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
-                    }
-                }
-                let now = Instant::now();
-                let (rms_db, held_db, clipped, active) = if let Some(splitter) = &self.speaker_splitter {
-                    let (h, c) = self.peak_speaker.update(splitter.meters.peak_db(), now);
-                    (splitter.meters.level_db(), h, c, true)
-                } else {
-                    (-90.0, -90.0, false, false)
-                };
-                ui.add_space(6.0);
-                db_meter_pro(ui, "Loa", rms_db, held_db, clipped, active);
-            });
     }
 
     fn draw_mic_card(
         &mut self,
         ui: &mut egui::Ui,
+        refresh: &mut bool,
         device_changed: &mut bool,
         live_changed: &mut bool,
         bypass_changed: &mut bool,
@@ -2204,6 +1827,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.label(semi_text("Micro", 13.5).color(FG));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    *refresh = toolbar_button(ui, "Làm mới thiết bị");
                         let badge = if let Some(meters) = &self.audio_meters {
                             let (rate, ch, tier) = meters.stream_info();
                             if rate > 0 {
@@ -2230,9 +1854,9 @@ impl App {
                 rule(ui);
                 ui.add_space(8.0);
                 let cable = self.audio_outputs.iter().find(|d| crate::cable::destination(d));
-                let capture = self.audio_inputs.iter().any(|d| crate::cable::source(d));
+                let capture = self.audio_inputs.iter().find(|d| crate::cable::source(d));
                 ui.horizontal_wrapped(|ui| {
-                    if let (Some(dest), true) = (cable, capture) {
+                    if let (Some(dest), Some(input)) = (cable, capture) {
                         if toolbar_button(ui, "Xuất mic sang TikTok") {
                             let mic = &mut self.audio_settings.microphone;
                             if mic.is_empty() || crate::cable::source(mic) {
@@ -2244,19 +1868,18 @@ impl App {
                                     .unwrap_or_default();
                             }
                             self.audio_settings.mic_outputs = vec![dest.clone()];
-                            self.audio_scope = AudioScope::Mic;
                             self.audio_error.clear();
                             self.audio_status.clear();
                             *device_changed = true;
                         }
                         ui.label(
                             reg_text(
-                                "Chọn mic thật rồi Bắt đầu mic. Trong LIVE Studio chọn CABLE Output.",
+                                format!("Bấm Bắt đầu mic. Trong TikTok LIVE Studio chọn mic: {input}"),
                                 11.0,
                             )
                             .color(FG_DIM),
                         );
-                    } else if cable.is_some() || capture {
+                    } else if cable.is_some() || capture.is_some() {
                         ui.label(
                             reg_text(
                                 "VB-CABLE thiếu một đầu. Bật cả CABLE Input và CABLE Output rồi làm mới.",
@@ -2266,7 +1889,6 @@ impl App {
                         );
                     } else {
                         if toolbar_button(ui, "Cài VB-CABLE") {
-                            self.audio_scope = AudioScope::Mic;
                             self.audio_error.clear();
                             self.audio_status.clear();
                             match crate::cable::install() {
@@ -2295,7 +1917,7 @@ impl App {
                 ui.add_space(6.0);
                 *device_changed |= audio_combo(
                     ui,
-                    "Mic nguồn",
+                    "Mic đầu vào",
                     "audio-mic-source",
                     &mut self.audio_settings.microphone,
                     &self.audio_inputs,
@@ -2308,7 +1930,7 @@ impl App {
                     ui.horizontal(|ui| {
                         if audio_combo(
                             ui,
-                            &format!("Mic đích {}", index + 1),
+                            &format!("Đầu ra {}", index + 1),
                             ("audio-mic-dest", index),
                             &mut destination,
                             &self.audio_outputs,
@@ -2579,18 +2201,16 @@ impl App {
                         }
                     }
                 }
-                if self.audio_scope == AudioScope::Mic {
-                    if !self.audio_error.is_empty() {
-                        ui.add_space(6.0);
-                        if self.mic_router.is_some() {
-                            warn_note(ui, &self.audio_error);
-                        } else {
-                            error_note(ui, &self.audio_error);
-                        }
-                    } else if !self.audio_status.is_empty() {
-                        ui.add_space(4.0);
-                        ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
+                if !self.audio_error.is_empty() {
+                    ui.add_space(6.0);
+                    if self.mic_router.is_some() {
+                        warn_note(ui, &self.audio_error);
+                    } else {
+                        error_note(ui, &self.audio_error);
                     }
+                } else if !self.audio_status.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(reg_text(&self.audio_status, 11.5).color(FG_MUTE));
                 }
 
                 let now = Instant::now();
@@ -2753,9 +2373,7 @@ impl App {
             return;
         };
         let samples = if raw { &take.raw } else { &take.cleaned };
-        let preferred_output = (!self.audio_settings.speaker_source.is_empty())
-            .then_some(self.audio_settings.speaker_source.as_str());
-        match TestPlayer::play_on(samples, preferred_output) {
+        match TestPlayer::play_on(samples, None) {
             Ok(player) => {
                 self.voice_test_player = Some(player);
                 self.voice_test_raw = raw;
@@ -3604,9 +3222,7 @@ impl eframe::App for App {
             || self.busy
             || self.upd_rx.is_some()
             || self.mic_start_rx.is_some()
-            || self.speaker_start_rx.is_some()
             || self.mic_router.is_some()
-            || self.speaker_splitter.is_some()
             || self.fan.is_some()
         {
             ctx.request_repaint_after(Duration::from_millis(400));
@@ -4342,11 +3958,6 @@ mod tests {
                 "Missing Output".into(),
                 String::new(),
             ],
-            speaker_source: "Speakers (Realtek High Definition Audio)".into(),
-            speaker_outputs: vec![
-                "Speakers (Realtek High Definition Audio)".into(),
-                "Unplugged HDMI".into(),
-            ],
             ..AudioSettings::default()
         };
 
@@ -4355,15 +3966,10 @@ mod tests {
             &inputs,
             &outputs,
             "CABLE Output (2- VB-Audio Virtual Cable)",
-            "CABLE Input (2- VB-Audio Virtual Cable)",
         ));
         assert_eq!(
             settings.microphone,
             "Microphone (2- UGREEN USB MIC-CM769)"
-        );
-        assert_eq!(
-            settings.speaker_source,
-            "Speakers (2- Realtek High Definition Audio)"
         );
         assert_eq!(
             settings.mic_outputs,
@@ -4372,14 +3978,10 @@ mod tests {
                 String::new(),
             ]
         );
-        assert_eq!(
-            settings.speaker_outputs,
-            vec!["Speakers (2- Realtek High Definition Audio)".to_string()]
-        );
     }
 
     #[test]
-    fn bidirectional_loop_guards_catch_pnp_aliases() {
+    fn same_audio_device_recognizes_pnp_aliases() {
         assert!(!same_audio_device("", ""));
         assert!(same_audio_device(
             "Speakers (Realtek)",
@@ -4388,37 +3990,6 @@ mod tests {
         assert!(!same_audio_device(
             "CABLE Input (VB-Audio Virtual Cable)",
             "CABLE Output (VB-Audio Virtual Cable)"
-        ));
-
-        assert!(routes_collide(
-            "Microphone (UGREEN)",
-            &["Speakers (2- Realtek)".into()],
-            "Speakers (Realtek)",
-            &["HDMI Capture".into()],
-        ));
-        assert!(routes_collide(
-            "Microphone (UGREEN)",
-            &["Headphones (HyperX)".into()],
-            "Speakers (Realtek)",
-            &["Headphones (2- HyperX)".into()],
-        ));
-        assert!(routes_collide(
-            "Line 1 (Virtual)",
-            &["Headphones (HyperX)".into()],
-            "Speakers (Realtek)",
-            &["Line 1 (2- Virtual)".into()],
-        ));
-        assert!(routes_collide(
-            "CABLE Output (2- VB-Audio Virtual Cable)",
-            &["Headphones (HyperX)".into()],
-            "Speakers (Realtek)",
-            &["CABLE Input (VB-Audio Virtual Cable)".into()],
-        ));
-        assert!(!routes_collide(
-            "Microphone (UGREEN)",
-            &["CABLE Input (VB-Audio Virtual Cable)".into()],
-            "Speakers (Realtek)",
-            &["HDMI Capture".into()],
         ));
     }
 }
